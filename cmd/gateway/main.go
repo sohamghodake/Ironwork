@@ -12,27 +12,28 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/app"
 	"github.com/sohamghodake/ironwork/internal/crdtview"
 	"github.com/sohamghodake/ironwork/internal/gatewayhttp"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"github.com/sohamghodake/ironwork/internal/leaderclient"
 	"github.com/sohamghodake/ironwork/internal/tlsutil"
 )
 
 func main() {
 	cfg, log := app.MustLoad("gateway")
+	defer app.InitTracing(cfg, log)()
 
 	clientTLS, err := tlsutil.Client(cfg.TLS)
 	if err != nil {
 		log.Fatal().Err(err).Msg("build client TLS")
 	}
-	creds := grpc.WithTransportCredentials(credentials.NewTLS(clientTLS))
 
-	obsConn, err := grpc.NewClient(cfg.ObserverAddr, creds)
+	obsConn, err := grpc.NewClient(cfg.ObserverAddr, grpcx.DialOptions(clientTLS)...)
 	if err != nil {
 		log.Fatal().Err(err).Str("addr", cfg.ObserverAddr).Msg("create observer client")
 	}
@@ -50,15 +51,19 @@ func main() {
 	}
 	defer crdt.Close()
 
+	handler := gatewayhttp.NewRouter(gatewayhttp.Deps{
+		Health: ironworkv1.NewHealthServiceClient(obsConn),
+		Jobs:   router,
+		Raft:   router,
+		CRDT:   crdt,
+		Log:    log,
+	})
+
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
-		Handler: gatewayhttp.NewRouter(gatewayhttp.Deps{
-			Health: ironworkv1.NewHealthServiceClient(obsConn),
-			Jobs:   router,
-			Raft:   router,
-			CRDT:   crdt,
-			Log:    log,
-		}),
+		// otelhttp starts a server span per request so the gateway is the root
+		// of each job's distributed trace.
+		Handler:           otelhttp.NewHandler(handler, "gateway"),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

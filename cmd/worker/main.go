@@ -12,12 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/app"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"github.com/sohamghodake/ironwork/internal/healthsvc"
 	"github.com/sohamghodake/ironwork/internal/heartbeat"
+	"github.com/sohamghodake/ironwork/internal/metrics"
 	"github.com/sohamghodake/ironwork/internal/statereport"
 	"github.com/sohamghodake/ironwork/internal/store"
 	"github.com/sohamghodake/ironwork/internal/tlsutil"
@@ -28,6 +29,8 @@ const drainTimeout = 30 * time.Second
 
 func main() {
 	cfg, log := app.MustLoad("worker")
+	defer app.InitTracing(cfg, log)()
+	app.StartMetricsServer(cfg.MetricsAddr, log)
 
 	serverTLS, err := tlsutil.Server(cfg.TLS)
 	if err != nil {
@@ -68,9 +71,24 @@ func main() {
 	defer hbCancel()
 	go hb.Run(hbCtx)
 
-	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)))
+	srv := grpc.NewServer(grpcx.ServerOptions(serverTLS, cfg.Component)...)
 	ironworkv1.RegisterWorkerServiceServer(srv, svc)
 	ironworkv1.RegisterHealthServiceServer(srv, healthsvc.New(cfg.Component, cfg.Instance))
+
+	// Publish this worker's load for Prometheus.
+	metrics.WorkerCapacity.WithLabelValues(cfg.Instance).Set(float64(svc.Capacity()))
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				metrics.WorkerInflight.WithLabelValues(cfg.Instance).Set(float64(svc.Inflight()))
+			}
+		}
+	}()
 
 	log.Info().Int("capacity", svc.Capacity()).Int("schedulers", len(cfg.Schedulers)).Msg("worker starting")
 	app.ServeGRPC(srv, cfg.GRPCAddr, log)

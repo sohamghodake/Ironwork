@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -47,10 +47,10 @@ func New(statemanagers map[string]string, tlsCfg *tls.Config, log zerolog.Logger
 	}
 	sort.Strings(names)
 
-	creds := credentials.NewTLS(tlsCfg)
+	dialOpts := grpcx.DialOptions(tlsCfg)
 	c := &Client{log: log}
 	for _, name := range names {
-		conn, err := grpc.NewClient(statemanagers[name], grpc.WithTransportCredentials(creds))
+		conn, err := grpc.NewClient(statemanagers[name], dialOpts...)
 		if err != nil {
 			c.Close()
 			return nil, fmt.Errorf("crdtview: client for %s: %w", name, err)

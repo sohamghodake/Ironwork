@@ -21,6 +21,7 @@ import (
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/crdtview"
 	"github.com/sohamghodake/ironwork/internal/leaderclient"
+	"github.com/sohamghodake/ironwork/internal/metrics"
 	"github.com/sohamghodake/ironwork/internal/protoconv"
 	"github.com/sohamghodake/ironwork/internal/store"
 )
@@ -115,6 +116,13 @@ var validStatuses = map[string]bool{
 // NewRouter builds the gateway's HTTP handler.
 func NewRouter(d Deps) http.Handler {
 	r := chi.NewRouter()
+
+	// RED metrics for every route, labelled by chi route pattern.
+	r.Use(metrics.HTTPMiddleware)
+
+	// Prometheus exposition for the gateway (gRPC-only services serve this on
+	// their own metrics port).
+	r.Handle("/metrics", metrics.Handler())
 
 	// Liveness of the gateway process itself (compose healthcheck).
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {

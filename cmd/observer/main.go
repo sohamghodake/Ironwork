@@ -9,16 +9,18 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/app"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"github.com/sohamghodake/ironwork/internal/observersvc"
 	"github.com/sohamghodake/ironwork/internal/tlsutil"
 )
 
 func main() {
 	cfg, log := app.MustLoad("observer")
+	defer app.InitTracing(cfg, log)()
+	app.StartMetricsServer(cfg.MetricsAddr, log)
 
 	serverTLS, err := tlsutil.Server(cfg.TLS)
 	if err != nil {
@@ -38,7 +40,7 @@ func main() {
 	defer pool.Close()
 
 	svc := observersvc.New(cfg.Instance, cfg.Targets, pool, observersvc.GRPCTargetChecker(clientTLS), log)
-	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)))
+	srv := grpc.NewServer(grpcx.ServerOptions(serverTLS, cfg.Component)...)
 	ironworkv1.RegisterHealthServiceServer(srv, svc)
 	app.ServeGRPC(srv, cfg.GRPCAddr, log)
 }

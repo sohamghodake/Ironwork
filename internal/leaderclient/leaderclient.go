@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
@@ -60,10 +60,10 @@ func New(schedulers map[string]string, tlsCfg *tls.Config, log zerolog.Logger) (
 	}
 	sort.Strings(names)
 
-	creds := credentials.NewTLS(tlsCfg)
+	dialOpts := grpcx.DialOptions(tlsCfg)
 	r := &Router{log: log}
 	for _, name := range names {
-		conn, err := grpc.NewClient(schedulers[name], grpc.WithTransportCredentials(creds))
+		conn, err := grpc.NewClient(schedulers[name], dialOpts...)
 		if err != nil {
 			r.Close()
 			return nil, fmt.Errorf("leaderclient: client for %s: %w", name, err)

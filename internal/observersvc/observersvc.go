@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
@@ -59,9 +59,9 @@ func New(instance string, targets map[string]string, db Pinger, check TargetChec
 // GRPCTargetChecker returns a TargetChecker that dials addr with the given
 // client mTLS config and calls HealthService.Check.
 func GRPCTargetChecker(tlsCfg *tls.Config) TargetChecker {
-	creds := credentials.NewTLS(tlsCfg)
+	dialOpts := grpcx.DialOptions(tlsCfg)
 	return func(ctx context.Context, addr string) error {
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+		conn, err := grpc.NewClient(addr, dialOpts...)
 		if err != nil {
 			return err
 		}

@@ -11,13 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/app"
 	"github.com/sohamghodake/ironwork/internal/dispatch"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"github.com/sohamghodake/ironwork/internal/healthsvc"
 	"github.com/sohamghodake/ironwork/internal/heartbeat"
+	"github.com/sohamghodake/ironwork/internal/metrics"
 	"github.com/sohamghodake/ironwork/internal/outbox"
 	"github.com/sohamghodake/ironwork/internal/raftnode"
 	"github.com/sohamghodake/ironwork/internal/reaper"
@@ -37,6 +38,8 @@ const (
 
 func main() {
 	cfg, log := app.MustLoad("scheduler")
+	defer app.InitTracing(cfg, log)()
+	app.StartMetricsServer(cfg.MetricsAddr, log)
 
 	serverTLS, err := tlsutil.Server(cfg.TLS)
 	if err != nil {
@@ -81,11 +84,14 @@ func main() {
 	defer svcCancel()
 	go relay.Run(svcCtx)
 
-	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)))
+	srv := grpc.NewServer(grpcx.ServerOptions(serverTLS, cfg.Component)...)
 	ironworkv1.RegisterJobServiceServer(srv, schedulersvc.New(st, node, relay, log))
 	ironworkv1.RegisterStateServiceServer(srv, schedulersvc.NewStateServer(cfg.Instance, node, reg))
 	ironworkv1.RegisterWorkerServiceServer(srv, schedulersvc.NewWorkerServer(reg, heartbeat.Interval, log))
 	ironworkv1.RegisterHealthServiceServer(srv, healthsvc.New(cfg.Component, cfg.Instance))
+
+	// Sample Raft and outbox gauges for Prometheus.
+	go sampleMetrics(svcCtx, cfg.Instance, node, st)
 
 	// Leader-only crash detection: reclaim jobs from dead workers (which
 	// re-enqueues them) and wake the relay to re-place them.
@@ -98,4 +104,31 @@ func main() {
 	// gRPC has stopped accepting; hand leadership off before exiting so the
 	// survivors elect a replacement quickly on graceful shutdown.
 	node.Shutdown()
+}
+
+// sampleMetrics refreshes this scheduler's Raft and outbox gauges every few
+// seconds so Prometheus can scrape leadership, term, and dispatch backlog.
+func sampleMetrics(ctx context.Context, instance string, node *raftnode.Node, st *store.Store) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			info := node.Info()
+			leader := 0.0
+			if node.IsLeader() {
+				leader = 1
+			}
+			metrics.RaftLeader.WithLabelValues(instance).Set(leader)
+			metrics.RaftTerm.WithLabelValues(instance).Set(float64(info.Term))
+
+			if stats, err := st.OutboxStats(ctx); err == nil {
+				metrics.OutboxCommands.WithLabelValues("pending").Set(float64(stats.Pending))
+				metrics.OutboxCommands.WithLabelValues("dispatched").Set(float64(stats.Dispatched))
+				metrics.OutboxCommands.WithLabelValues("failed").Set(float64(stats.Failed))
+			}
+		}
+	}
 }

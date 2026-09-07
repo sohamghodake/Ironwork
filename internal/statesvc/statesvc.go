@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -194,10 +194,10 @@ func (s *Server) RunGossip(ctx context.Context, peers map[string]string, tlsCfg 
 	}
 	sort.Strings(names)
 
-	creds := credentials.NewTLS(tlsCfg)
+	dialOpts := grpcx.DialOptions(tlsCfg)
 	clients := make([]peer, 0, len(names))
 	for _, name := range names {
-		conn, err := grpc.NewClient(peers[name], grpc.WithTransportCredentials(creds))
+		conn, err := grpc.NewClient(peers[name], dialOpts...)
 		if err != nil {
 			return err
 		}

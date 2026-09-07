@@ -14,9 +14,9 @@ import (
 
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"github.com/sohamghodake/ironwork/internal/store"
 )
 
@@ -63,10 +63,10 @@ func New(workers map[string]string, tlsCfg *tls.Config, candidates CandidateProv
 	}
 	sort.Strings(names)
 
-	creds := credentials.NewTLS(tlsCfg)
+	dialOpts := grpcx.DialOptions(tlsCfg)
 	d := &Dispatcher{byName: map[string]worker{}, candidates: candidates, log: log}
 	for _, name := range names {
-		conn, err := grpc.NewClient(workers[name], grpc.WithTransportCredentials(creds))
+		conn, err := grpc.NewClient(workers[name], dialOpts...)
 		if err != nil {
 			d.Close()
 			return nil, fmt.Errorf("dispatch: client for %s: %w", name, err)

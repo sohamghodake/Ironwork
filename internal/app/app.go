@@ -4,19 +4,20 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/http"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
-	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/config"
-	"github.com/sohamghodake/ironwork/internal/healthsvc"
 	"github.com/sohamghodake/ironwork/internal/logging"
-	"github.com/sohamghodake/ironwork/internal/tlsutil"
+	"github.com/sohamghodake/ironwork/internal/metrics"
+	"github.com/sohamghodake/ironwork/internal/tracing"
 )
 
 // MustLoad loads config for the component and builds its logger, exiting the
@@ -30,19 +31,36 @@ func MustLoad(component string) (*config.Config, zerolog.Logger) {
 	return cfg, logging.New(cfg.Component, cfg.Instance, cfg.LogLevel)
 }
 
-// RunStub runs an mTLS gRPC server exposing only HealthService — the Phase 0
-// shape of scheduler, worker, and statemanager. Blocks until SIGINT/SIGTERM.
-func RunStub(component string) {
-	cfg, log := MustLoad(component)
-
-	tlsCfg, err := tlsutil.Server(cfg.TLS)
+// InitTracing installs the global OpenTelemetry tracer provider for this
+// component and returns a shutdown to defer. Tracing failures degrade to a
+// no-op rather than stopping the service.
+func InitTracing(cfg *config.Config, log zerolog.Logger) func() {
+	shutdown, err := tracing.Init(context.Background(), cfg.Component, cfg.OTLPEndpoint, log)
 	if err != nil {
-		log.Fatal().Err(err).Msg("build server TLS")
+		log.Error().Err(err).Msg("init tracing (continuing without traces)")
+		return func() {}
 	}
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdown(ctx)
+	}
+}
 
-	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg)))
-	ironworkv1.RegisterHealthServiceServer(srv, healthsvc.New(cfg.Component, cfg.Instance))
-	ServeGRPC(srv, cfg.GRPCAddr, log)
+// StartMetricsServer runs the Prometheus /metrics endpoint on addr in the
+// background. gRPC-only services call this; the gateway serves /metrics on its
+// own HTTP router instead.
+func StartMetricsServer(addr string, log zerolog.Logger) {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics.Handler())
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		log.Info().Str("addr", addr).Msg("metrics server listening")
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error().Err(err).Msg("metrics server")
+		}
+	}()
 }
 
 // ServeGRPC listens on addr and serves srv until SIGINT/SIGTERM, then stops

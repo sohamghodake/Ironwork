@@ -40,6 +40,12 @@ type Config struct {
 	Statemanagers map[string]string
 	// StatemanagerAddr is the replica this worker reports job outcomes to.
 	StatemanagerAddr string
+	// MetricsAddr is the HTTP listen address for Prometheus /metrics on
+	// gRPC-only services (gateway serves /metrics on its main HTTP port).
+	MetricsAddr string
+	// OTLPEndpoint is the OpenTelemetry collector's gRPC endpoint for trace
+	// export (e.g. jaeger:4317); empty disables tracing.
+	OTLPEndpoint string
 	// Targets maps instance name -> gRPC address for observer fan-out checks,
 	// parsed from "name=addr,name=addr" form.
 	Targets map[string]string
@@ -79,6 +85,8 @@ func Load(component string) (*Config, error) {
 	v.SetDefault("raft_data_dir", "raft-data")
 	v.SetDefault("statemanagers", "statemanager-1=statemanager-1:9443,statemanager-2=statemanager-2:9443")
 	v.SetDefault("statemanager_addr", "statemanager-1:9443")
+	v.SetDefault("metrics_addr", ":2112")
+	v.SetDefault("otlp_endpoint", "")
 	v.SetDefault("targets", "")
 	v.SetDefault("workers", "")
 	v.SetDefault("capacity", 4)
@@ -121,6 +129,8 @@ func Load(component string) (*Config, error) {
 		RaftDataDir:      v.GetString("raft_data_dir"),
 		Statemanagers:    statemanagers,
 		StatemanagerAddr: v.GetString("statemanager_addr"),
+		MetricsAddr:      v.GetString("metrics_addr"),
+		OTLPEndpoint:     v.GetString("otlp_endpoint"),
 		Targets:          targets,
 		Workers:          workers,
 		Capacity:         v.GetInt("capacity"),

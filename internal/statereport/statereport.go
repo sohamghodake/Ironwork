@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/statesvc"
@@ -29,7 +29,7 @@ type Client struct {
 
 // New connects (eagerly) to the replica at addr.
 func New(addr string, tlsCfg *tls.Config, log zerolog.Logger) (*Client, error) {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+	conn, err := grpc.NewClient(addr, grpcx.DialOptions(tlsCfg)...)
 	if err != nil {
 		return nil, fmt.Errorf("statereport: client for %s: %w", addr, err)
 	}
