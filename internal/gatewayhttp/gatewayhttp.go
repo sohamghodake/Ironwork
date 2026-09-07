@@ -31,6 +31,11 @@ import (
 //go:embed dashboard.html
 var dashboardHTML []byte
 
+// panelHTML is the unified instrument panel served at the gateway root.
+//
+//go:embed panel.html
+var panelHTML []byte
+
 // clusterCheckTimeout bounds the observer round trip; the observer's own
 // per-target timeout is shorter, so a healthy observer always answers in time.
 const clusterCheckTimeout = 10 * time.Second
@@ -123,6 +128,12 @@ func NewRouter(d Deps) http.Handler {
 	// Prometheus exposition for the gateway (gRPC-only services serve this on
 	// their own metrics port).
 	r.Handle("/metrics", metrics.Handler())
+
+	// The unified instrument panel — live cluster mission control.
+	r.Get("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(panelHTML)
+	})
 
 	// Liveness of the gateway process itself (compose healthcheck).
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {

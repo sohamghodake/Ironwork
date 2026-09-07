@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ironwork — Instrument Panel</title>
+<style>
+  /* Dark mission-control panel. Status colors are reserved (good/warn/crit)
+     and always paired with a label or icon, never color alone. */
+  :root {
+    color-scheme: dark;
+    --surface: #17181a; --panel: #202225; --panel-2: #26292d; --line: #34383d;
+    --ink: #ffffff; --ink-2: #c3c2b7; --ink-3: #8a897f;
+    --accent: #3987e5;
+    --good: #0ca30c; --warn: #eda100; --crit: #e34948; --serious: #ec835a;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--surface); color: var(--ink); font: 13px/1.45 ui-monospace, "Cascadia Mono", Menlo, monospace; padding: 20px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 16px; letter-spacing: .06em; }
+  h1 span { color: var(--ink-3); font-weight: 400; }
+  #overall { padding: 3px 12px; border-radius: 999px; font-weight: 600; border: 1px solid var(--line); }
+  #overall.ok { color: var(--good); border-color: var(--good); }
+  #overall.degraded { color: var(--serious); border-color: var(--serious); }
+  .links { margin-left: auto; display: flex; gap: 14px; font-size: 12px; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--ink-3); margin-bottom: 12px; font-weight: 600; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .row .name { color: var(--ink-2); }
+  .row .spacer { flex: 1; }
+  .tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-3); white-space: nowrap; }
+  .tag.leader { color: var(--accent); border-color: var(--accent); }
+  .tag.good { color: var(--good); border-color: var(--good); }
+  .tag.warn { color: var(--warn); border-color: var(--warn); }
+  .tag.crit { color: var(--crit); border-color: var(--crit); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .num { font-variant-numeric: tabular-nums; }
+  .meter { height: 10px; background: var(--panel-2); border-radius: 3px; overflow: hidden; flex: 1; max-width: 120px; }
+  .meter i { display: block; height: 100%; background: var(--good); }
+  .meter i.full { background: var(--warn); }
+  .stat { display: flex; gap: 18px; margin-top: 4px; }
+  .stat div { text-align: center; }
+  .stat .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .v.pending { color: var(--warn); }
+  .stat .v.failed { color: var(--crit); }
+  .stat .k { font-size: 10px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .08em; }
+  .muted { color: var(--ink-3); font-style: italic; }
+  footer { margin-top: 16px; color: var(--ink-3); font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>IRONWORK <span>· instrument panel</span></h1>
+  <div id="overall" class="degraded">● connecting…</div>
+  <nav class="links">
+    <a href="/crdt">CRDT dashboard →</a>
+    <a href="http://localhost:3000" target="_blank" rel="noopener">Grafana ↗</a>
+    <a href="http://localhost:16686" target="_blank" rel="noopener">Jaeger ↗</a>
+    <a href="http://localhost:9090" target="_blank" rel="noopener">Prometheus ↗</a>
+  </nav>
+</header>
+
+<main>
+  <section id="consensus"><h2>Raft consensus (schedulers)</h2><div class="body muted">loading…</div></section>
+  <section id="workers"><h2>Workers</h2><div class="body muted">loading…</div></section>
+  <section id="outbox"><h2>Dispatch outbox</h2><div class="body muted">loading…</div></section>
+  <section id="crdt"><h2>CRDT statistics</h2><div class="body muted">loading…</div></section>
+  <section id="health"><h2>Cluster health</h2><div class="body muted">loading…</div></section>
+</main>
+
+<footer>Live-polls /health, /raft, /workers, /outbox, /crdt/state every 2s. Metrics scraped by Prometheus; traces in Jaeger; time-series in Grafana.</footer>
+
+<script>
+const $ = (id) => document.querySelector(`#${id} .body`);
+
+async function getJSON(path) {
+  const r = await fetch(path);
+  if (!r.ok && r.status !== 503) throw new Error(path + " " + r.status);
+  return r.json();
+}
+
+function tag(text, cls) { return `<span class="tag ${cls || ""}">${text}</span>`; }
+
+function renderConsensus(raft) {
+  const nodes = raft.nodes || [];
+  $("consensus").innerHTML = nodes.map(n => {
+    if (!n.reachable) return `<div class="row"><span class="dot" style="background:var(--crit)"></span><span class="name">${n.name}</span><span class="spacer"></span>${tag("unreachable", "crit")}</div>`;
+    const isLeader = n.state === "Leader";
+    return `<div class="row">
+      <span class="dot" style="background:${isLeader ? "var(--accent)" : "var(--good)"}"></span>
+      <span class="name">${n.name}</span>
+      <span class="spacer"></span>
+      ${tag(n.state, isLeader ? "leader" : "")}
+      ${tag("term " + n.term)}
+      ${tag("idx " + n.applied_index)}
+    </div>`;
+  }).join("") || '<div class="muted">no schedulers</div>';
+}
+
+function renderWorkers(raft) {
+  // Use the first reachable scheduler's registry view.
+  const node = (raft.nodes || []).find(n => n.reachable && n.workers);
+  const workers = node ? node.workers : [];
+  $("workers").innerHTML = workers.map(w => {
+    const frac = w.capacity ? w.inflight / w.capacity : 0;
+    return `<div class="row">
+      <span class="dot" style="background:${w.alive ? "var(--good)" : "var(--crit)"}"></span>
+      <span class="name">${w.instance}</span>
+      <span class="spacer"></span>
+      <span class="meter"><i class="${frac >= 1 ? "full" : ""}" style="width:${Math.round(frac * 100)}%"></i></span>
+      <span class="num tag">${w.inflight}/${w.capacity}</span>
+      ${w.alive ? "" : tag("dead", "crit")}
+    </div>`;
+  }).join("") || '<div class="muted">no worker reports yet</div>';
+}
+
+function renderOutbox(o) {
+  const age = o.oldest_pending_seconds ? ` · oldest ${o.oldest_pending_seconds.toFixed(1)}s` : "";
+  $("outbox").innerHTML = `
+    <div class="stat">
+      <div><div class="v pending">${o.pending}</div><div class="k">pending</div></div>
+      <div><div class="v">${o.dispatched}</div><div class="k">dispatched</div></div>
+      <div><div class="v failed">${o.failed}</div><div class="k">failed</div></div>
+    </div>
+    <div class="row muted" style="margin-top:8px">${o.pending > 0 ? "relaying" + age : "drained — dispatch intent durable"}</div>`;
+}
+
+function renderCRDT(crdt) {
+  const conv = crdt.converged;
+  const rows = (crdt.replicas || []).map(r => {
+    if (!r.reachable) return `<div class="row"><span class="name">${r.name}</span><span class="spacer"></span>${tag("unreachable", "crit")}</div>`;
+    const succ = (r.by_status && r.by_status.succeeded) ? r.by_status.succeeded.total : 0;
+    const fail = (r.by_status && r.by_status.failed) ? r.by_status.failed.total : 0;
+    return `<div class="row"><span class="name">${r.name}</span><span class="spacer"></span>
+      <span class="num tag good">${succ} ok</span>${fail ? `<span class="num tag crit">${fail} fail</span>` : ""}
+      ${r.gossip_enabled ? "" : tag("gossip off", "warn")}</div>`;
+  }).join("");
+  $("crdt").innerHTML =
+    `<div class="row"><span class="name">replicas</span><span class="spacer"></span>${conv ? tag("CONVERGED", "good") : tag("DIVERGED", "warn")}</div>` + rows;
+}
+
+function renderHealth(h) {
+  const badge = document.querySelector("#overall");
+  const serving = h.status === "SERVING";
+  badge.className = serving ? "ok" : "degraded";
+  badge.textContent = serving ? "● SERVING" : "● " + (h.status || "DEGRADED");
+  $("health").innerHTML = (h.components || []).map(c => {
+    const ok = c.status === "SERVING";
+    return `<div class="row"><span class="dot" style="background:${ok ? "var(--good)" : "var(--crit)"}"></span>
+      <span class="name">${c.name}</span><span class="spacer"></span>${ok ? "" : tag(c.status, "crit")}</div>`;
+  }).join("") || '<div class="muted">no components</div>';
+}
+
+async function poll() {
+  const jobs = [
+    getJSON("/health").then(renderHealth).catch(() => {}),
+    getJSON("/raft").then(r => { renderConsensus(r); renderWorkers(r); }).catch(() => {}),
+    getJSON("/outbox").then(renderOutbox).catch(() => {}),
+    getJSON("/crdt/state").then(renderCRDT).catch(() => {}),
+  ];
+  await Promise.allSettled(jobs);
+}
+
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>
