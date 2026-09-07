@@ -36,6 +36,28 @@ service to see a trace hand off gateway → scheduler over mTLS gRPC. The shared
 `internal/grpcx` helper wires mTLS + trace propagation + the metrics
 interceptor into every gRPC server and client, so instrumentation is uniform.
 
+## Measured results
+
+Numbers measured against the running cluster (medians of repeated SIGKILL
+trials). Reproducible via the harness in [`bench/`](bench/METRICS.md) — full
+methodology and résumé-ready framing there.
+
+| What | Result |
+|---|---|
+| Raft leader failover → job submission recovers | **1.8s** median (max 2.6s) |
+| Requests kept during a failover | **98.8%** (gateway reroutes; 9 dropped / 732) |
+| Worker-crash detection + job reassignment | **8.1s** median, **zero job loss** |
+| CRDT reconvergence after partition heal | **0.22s** median, no lost updates |
+| Outbox durability across a leader crash | **100%** (12/12 buffered jobs dispatched) |
+| `POST /jobs` submission latency | **p50 3.9 ms · p99 8.7 ms** (n=200) |
+| Test coverage | **59.6%** internal; core logic **80–100%** (CRDT 100%) |
+
+> These are **control-plane resilience and latency** figures on a single-host
+> compose cluster with synthetic (sleep-stub) jobs and 2 workers — not raw
+> throughput, which here would only measure the stub. `1.8s` failover and `8s`
+> reassignment map directly to the tuned Raft election timeout and the 8s
+> heartbeat dead-TTL.
+
 ## Quickstart
 
 Prerequisites: Docker + Compose, Go 1.23+, [buf](https://buf.build),
