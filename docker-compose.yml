@@ -1,11 +1,13 @@
 name: ironwork
 
 # mTLS material comes from `make certs` (mkcert). Nothing connects without it.
+# Every service inherits these; OTLP_ENDPOINT points traces at Jaeger.
 x-tls-env: &tls-env
   IRONWORK_TLS_CERT_FILE: /certs/service.pem
   IRONWORK_TLS_KEY_FILE: /certs/service-key.pem
   IRONWORK_TLS_CA_FILE: /certs/ca.pem
   IRONWORK_LOG_LEVEL: info
+  IRONWORK_OTLP_ENDPOINT: jaeger:4317
 
 x-service: &service
   restart: unless-stopped
@@ -225,6 +227,42 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+
+  # --- Observability plane (Phase 7) ---
+
+  # Jaeger receives OTLP traces from every service and serves the trace UI.
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"   # trace UI
+
+  # Prometheus scrapes /metrics from every service.
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  # Grafana ships a provisioned Prometheus datasource + the Ironwork dashboard.
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ironwork.json
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
 
 volumes:
   pg-primary-data:
