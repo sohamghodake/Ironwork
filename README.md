@@ -7,15 +7,34 @@ eventual consistency, transactional outbox, and full observability.
 A **job** here is a unit of work placed and executed across worker nodes
 (think Kubernetes scheduler or CI runner pool) — not cron time-scheduling.
 
-> **Status: Phase 6 complete.** Dispatch now flows through a **transactional
-> outbox**: `SubmitJob` commits the job *and* its dispatch command in one
-> Postgres transaction and returns `pending`; a leader-side relay drains the
-> outbox to workers (at-least-once). The intent to run a job survives a
-> scheduler crash — stop the workers, submit jobs (they buffer durably),
-> `docker compose kill` the Raft leader, restart the workers, and the new
-> leader's relay still dispatches every one. `GET /outbox` shows the backlog.
-> Earlier phases: CRDT convergence (`/crdt`), Raft placement (`/raft`),
+> **Status: Phase 7 complete — full observability.** Every service exports
+> **Prometheus** metrics (gRPC/HTTP RED signals plus domain gauges: Raft
+> leader/term, outbox backlog, worker load, CRDT outcomes) and **OpenTelemetry**
+> traces over OTLP to **Jaeger** — a job submission is one trace spanning the
+> gateway and the scheduler it routes to. **Grafana** ships a provisioned
+> dashboard, and a custom **instrument panel** at `localhost:8080/` unifies the
+> live cluster state on one screen. Earlier phases: transactional outbox
+> (`/outbox`), CRDT convergence (`/crdt`), Raft placement (`/raft`),
 > backpressure + crash reassignment (`/workers`).
+
+## Observability & UIs (Phase 7)
+
+After `make dev`, everything below is live:
+
+| URL | What |
+|---|---|
+| `localhost:8080/` | **Instrument panel** — live mission control (consensus, workers, outbox, CRDT, health) |
+| `localhost:8080/crdt` | CRDT convergence dashboard (Partition / Heal) |
+| `localhost:3000` | **Grafana** — Ironwork Overview dashboard (anonymous admin) |
+| `localhost:16686` | **Jaeger** — distributed traces across services |
+| `localhost:9090` | **Prometheus** — raw metrics + query |
+
+Metrics live on each service's `/metrics` (the gateway on `:8080/metrics`,
+gRPC-only services on `:2112`); Prometheus scrapes all nine. Traces export via
+OTLP to `jaeger:4317`; submit a job then open Jaeger and pick the `gateway`
+service to see a trace hand off gateway → scheduler over mTLS gRPC. The shared
+`internal/grpcx` helper wires mTLS + trace propagation + the metrics
+interceptor into every gRPC server and client, so instrumentation is uniform.
 
 ## Quickstart
 
@@ -283,7 +302,9 @@ deploy/postgres/     primary replication init + replica bootstrap scripts
 | **4 ✅** | Worker backpressure + heartbeat crash detection & reassignment | kill worker mid-job → job finishes elsewhere, `attempts: 2`; `GET /workers` liveness |
 | **5 ✅** | CRDT statemanager | `localhost:8080/crdt` dashboard: Partition → shards diverge, Heal → reconverge, no lost increments |
 | **6 ✅** | Transactional outbox dispatch | kill leader mid-backlog → new leader's relay still dispatches every buffered job; `GET /outbox` |
-| 7 | OTEL + Prometheus, frontend instrument panel | — |
+| **7 ✅** | OTEL + Prometheus, frontend instrument panel | Prometheus scrapes 9 services; Jaeger shows cross-service traces; Grafana dashboard; live panel at `/` |
+| Later | Redis, then Kafka (replaces the outbox) | — |
 
 Stack: Go 1.23 · gRPC + buf remote plugins · pgx v5 · goose v3 · chi ·
-zerolog · viper · testify + testcontainers-go · golangci-lint.
+zerolog · viper · Prometheus · OpenTelemetry + Jaeger · Grafana ·
+hashicorp/raft · testify + testcontainers-go · golangci-lint.
