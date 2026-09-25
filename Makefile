@@ -1,6 +1,10 @@
 COMPOSE := docker compose
 
-.PHONY: proto build lint test test-short certs dev down logs migrate clean help
+# Dev-only JWT secret; must match the gateway's fallback in docker-compose.yml.
+# Override both by exporting IRONWORK_JWT_SECRET.
+export IRONWORK_JWT_SECRET ?= ironwork-dev-only-secret-change-me-in-prod
+
+.PHONY: proto build lint test test-short certs dev down logs migrate clean help token admin-token
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
@@ -42,3 +46,9 @@ migrate: ## Apply migrations to localhost:5433 (outside compose)
 
 clean: down ## down + remove generated certs
 	rm -rf certs
+
+token: ## Print a 1h JWT with jobs:read jobs:write  (TOKEN=$(make -s token))
+	@go run ./cmd/token -sub dev -scope "jobs:read jobs:write"
+
+admin-token: ## Print a 1h JWT that can also partition/heal the CRDT replicas
+	@go run ./cmd/token -sub admin -scope "jobs:read jobs:write cluster:admin"

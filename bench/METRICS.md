@@ -74,7 +74,9 @@ this directory (`bench/`) so the results are reproducible.
 
 ## Reproduce
 
-Cluster must be up (`make dev`). From `bench/`:
+Cluster must be up (`make dev`). The job API requires a JWT: the scripts
+mint an admin token via `make -s admin-token` automatically (or reuse
+`IRONWORK_TOKEN` if set). From `bench/`:
 
 ```sh
 python3 failover.py 4      # Raft failover recovery + dropped requests

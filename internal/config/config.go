@@ -46,6 +46,12 @@ type Config struct {
 	// OTLPEndpoint is the OpenTelemetry collector's gRPC endpoint for trace
 	// export (e.g. jaeger:4317); empty disables tracing.
 	OTLPEndpoint string
+	// JWTSecret is the HS256 key the gateway verifies bearer tokens with
+	// (>= 32 bytes). No default: the gateway refuses to start without it.
+	JWTSecret string
+	// JWTIssuer and JWTAudience must match the token's iss/aud claims.
+	JWTIssuer   string
+	JWTAudience string
 	// Targets maps instance name -> gRPC address for observer fan-out checks,
 	// parsed from "name=addr,name=addr" form.
 	Targets map[string]string
@@ -87,6 +93,9 @@ func Load(component string) (*Config, error) {
 	v.SetDefault("statemanager_addr", "statemanager-1:9443")
 	v.SetDefault("metrics_addr", ":2112")
 	v.SetDefault("otlp_endpoint", "")
+	v.SetDefault("jwt_secret", "")
+	v.SetDefault("jwt_issuer", "ironwork")
+	v.SetDefault("jwt_audience", "ironwork-api")
 	v.SetDefault("targets", "")
 	v.SetDefault("workers", "")
 	v.SetDefault("capacity", 4)
@@ -131,6 +140,9 @@ func Load(component string) (*Config, error) {
 		StatemanagerAddr: v.GetString("statemanager_addr"),
 		MetricsAddr:      v.GetString("metrics_addr"),
 		OTLPEndpoint:     v.GetString("otlp_endpoint"),
+		JWTSecret:        v.GetString("jwt_secret"),
+		JWTIssuer:        v.GetString("jwt_issuer"),
+		JWTAudience:      v.GetString("jwt_audience"),
 		Targets:          targets,
 		Workers:          workers,
 		Capacity:         v.GetInt("capacity"),

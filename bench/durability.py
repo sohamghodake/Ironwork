@@ -6,9 +6,9 @@ outbox but cannot be delivered). SIGKILL the Raft leader mid-backlog, restart
 the workers, and confirm the new leader's relay dispatches 100% of the
 buffered jobs — no dispatch intent lost across the crash.
 """
-import json, subprocess, sys, time, urllib.request
+import json, subprocess, sys, time
 
-GW = "http://localhost:8080"
+from common import request
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 10
 
 
@@ -17,7 +17,7 @@ def get(path, retries=8):
     # while it reroutes around a just-killed scheduler.
     for k in range(retries):
         try:
-            with urllib.request.urlopen(GW + path, timeout=5) as r:
+            with request(path) as r:
                 return json.load(r)
         except Exception:
             if k == retries - 1:
@@ -26,10 +26,7 @@ def get(path, retries=8):
 
 
 def submit(i):
-    req = urllib.request.Request(GW + "/jobs",
-                                 data=json.dumps({"name": f"durable-{i}", "payload": {"duration_ms": 200}}).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with request("/jobs", data=json.dumps({"name": f"durable-{i}", "payload": {"duration_ms": 200}}).encode()) as r:
         return json.load(r)["id"]
 
 

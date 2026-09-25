@@ -1,7 +1,8 @@
-// Command gateway is the REST edge of the cluster. Phase 3: job traffic
-// routes to whichever scheduler leads the Raft group (followers reject,
-// the router walks the set and caches the leader); GET /raft exposes every
-// scheduler's consensus view; /health aggregates via the observer.
+// Command gateway is the REST edge of the cluster. Job traffic routes to
+// whichever scheduler leads the Raft group (followers reject, the router walks
+// the set and caches the leader). The job API and cluster controls require a
+// bearer JWT (HS256, scoped); /health, /metrics, and the read-only cluster
+// views (/raft, /workers, /outbox, /crdt) are public.
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/app"
+	"github.com/sohamghodake/ironwork/internal/auth"
 	"github.com/sohamghodake/ironwork/internal/crdtview"
 	"github.com/sohamghodake/ironwork/internal/gatewayhttp"
 	"github.com/sohamghodake/ironwork/internal/grpcx"
@@ -51,11 +53,19 @@ func main() {
 	}
 	defer crdt.Close()
 
+	// Bearer-JWT auth on the job API and cluster controls. No secret, no
+	// gateway: refusing to start beats silently serving an open API.
+	verifier, err := auth.NewVerifier(cfg.JWTSecret, cfg.JWTIssuer, cfg.JWTAudience)
+	if err != nil {
+		log.Fatal().Err(err).Msg("configure JWT auth")
+	}
+
 	handler := gatewayhttp.NewRouter(gatewayhttp.Deps{
 		Health: ironworkv1.NewHealthServiceClient(obsConn),
 		Jobs:   router,
 		Raft:   router,
 		CRDT:   crdt,
+		Auth:   verifier,
 		Log:    log,
 	})
 

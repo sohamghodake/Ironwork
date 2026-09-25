@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
+	"github.com/sohamghodake/ironwork/internal/auth"
 	"github.com/sohamghodake/ironwork/internal/crdtview"
 	"github.com/sohamghodake/ironwork/internal/gatewayhttp"
 	"github.com/sohamghodake/ironwork/internal/leaderclient"
@@ -356,4 +358,77 @@ func TestHealthObserverUnreachableIs502(t *testing.T) {
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, "UNREACHABLE", body["status"])
+}
+
+// --- JWT auth on the router ---
+
+const authSecret = "router-test-secret-at-least-32-bytes!!"
+
+func authedRouter(t *testing.T) http.Handler {
+	t.Helper()
+	v, err := auth.NewVerifier(authSecret, "ironwork", "ironwork-api")
+	require.NoError(t, err)
+	jobs := &fakeJobsClient{
+		submitResp: &ironworkv1.SubmitJobResponse{Job: protoJob(ironworkv1.JobStatus_JOB_STATUS_PENDING)},
+		listResp:   &ironworkv1.ListJobsResponse{},
+	}
+	return gatewayhttp.NewRouter(gatewayhttp.Deps{
+		Health: &fakeHealthClient{resp: &ironworkv1.ClusterCheckResponse{
+			Status: ironworkv1.ServingStatus_SERVING_STATUS_SERVING, CheckedAt: timestamppb.Now(),
+		}},
+		Jobs: jobs,
+		CRDT: &fakeCRDT{},
+		Auth: v,
+		Log:  zerolog.Nop(),
+	})
+}
+
+func bearer(t *testing.T, scopes ...string) string {
+	t.Helper()
+	tok, err := auth.Issue(authSecret, "ironwork", "ironwork-api", "alice", scopes, time.Hour, time.Now())
+	require.NoError(t, err)
+	return "Bearer " + tok
+}
+
+func send(h http.Handler, method, path, authz, body string) int {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if authz != "" {
+		req.Header.Set("Authorization", authz)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestJobAPIRequiresToken(t *testing.T) {
+	h := authedRouter(t)
+	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodPost, "/jobs", "", `{"name":"x"}`))
+	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodGet, "/jobs", "", ""))
+	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodGet, "/jobs/"+testJobID, "", ""))
+}
+
+func TestJobAPIEnforcesScopes(t *testing.T) {
+	h := authedRouter(t)
+	readOnly := bearer(t, auth.ScopeJobsRead)
+	assert.Equal(t, http.StatusOK, send(h, http.MethodGet, "/jobs", readOnly, ""))
+	assert.Equal(t, http.StatusForbidden, send(h, http.MethodPost, "/jobs", readOnly, `{"name":"x"}`),
+		"read-only token must not submit")
+	assert.Equal(t, http.StatusCreated,
+		send(h, http.MethodPost, "/jobs", bearer(t, auth.ScopeJobsWrite), `{"name":"x"}`))
+}
+
+func TestClusterControlsRequireAdmin(t *testing.T) {
+	h := authedRouter(t)
+	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodPost, "/crdt/partition", "", ""))
+	assert.Equal(t, http.StatusForbidden,
+		send(h, http.MethodPost, "/crdt/partition", bearer(t, auth.ScopeJobsWrite), ""))
+	assert.Equal(t, http.StatusOK,
+		send(h, http.MethodPost, "/crdt/heal", bearer(t, auth.ScopeClusterAdmin), ""))
+}
+
+func TestPublicEndpointsNeedNoToken(t *testing.T) {
+	h := authedRouter(t)
+	for _, p := range []string{"/healthz", "/health", "/metrics", "/", "/crdt", "/crdt/state"} {
+		assert.Equal(t, http.StatusOK, send(h, http.MethodGet, p, "", ""), p)
+	}
 }

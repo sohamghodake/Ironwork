@@ -215,6 +215,9 @@ services:
       IRONWORK_OBSERVER_ADDR: observer:9443
       IRONWORK_SCHEDULERS: scheduler-1=scheduler-1:9443,scheduler-2=scheduler-2:9443,scheduler-3=scheduler-3:9443
       IRONWORK_STATEMANAGERS: statemanager-1=statemanager-1:9443,statemanager-2=statemanager-2:9443
+      # HS256 key for bearer JWTs on the REST API. The fallback is a DEV-ONLY
+      # value shared with `make token`; set IRONWORK_JWT_SECRET for anything real.
+      IRONWORK_JWT_SECRET: ${IRONWORK_JWT_SECRET:-ironwork-dev-only-secret-change-me-in-prod}
     ports:
       - "8080:8080"
     depends_on:

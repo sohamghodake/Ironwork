@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
+	"github.com/sohamghodake/ironwork/internal/auth"
 	"github.com/sohamghodake/ironwork/internal/crdtview"
 	"github.com/sohamghodake/ironwork/internal/leaderclient"
 	"github.com/sohamghodake/ironwork/internal/metrics"
@@ -70,7 +71,11 @@ type Deps struct {
 	Jobs   ironworkv1.JobServiceClient
 	Raft   RaftStatusProvider
 	CRDT   CRDTView
-	Log    zerolog.Logger
+	// Auth verifies bearer JWTs on the job API and fault-injection controls.
+	// nil disables authentication (unit tests only; the gateway binary
+	// refuses to start without a verifier).
+	Auth *auth.Verifier
+	Log  zerolog.Logger
 }
 
 // jobJSON is the REST rendering of a job — same shape since Phase 1.
@@ -122,6 +127,14 @@ var validStatuses = map[string]bool{
 func NewRouter(d Deps) http.Handler {
 	r := chi.NewRouter()
 
+	// require guards a route with a JWT carrying the given scope.
+	require := func(scope string) func(http.Handler) http.Handler {
+		if d.Auth == nil {
+			return func(next http.Handler) http.Handler { return next }
+		}
+		return d.Auth.Require(scope)
+	}
+
 	// RED metrics for every route, labelled by chi route pattern.
 	r.Use(metrics.HTTPMiddleware)
 
@@ -151,15 +164,17 @@ func NewRouter(d Deps) http.Handler {
 		_, _ = w.Write(dashboardHTML)
 	})
 	r.Get("/crdt/state", d.handleCRDTState)
-	r.Post("/crdt/partition", d.handleSetGossip(false))
-	r.Post("/crdt/heal", d.handleSetGossip(true))
+	r.With(require(auth.ScopeClusterAdmin)).Post("/crdt/partition", d.handleSetGossip(false))
+	r.With(require(auth.ScopeClusterAdmin)).Post("/crdt/heal", d.handleSetGossip(true))
 
 	r.Get("/outbox", d.handleOutbox)
 
+	// The job API requires a bearer JWT: jobs:write to submit, jobs:read to
+	// inspect. Health, metrics, and the read-only cluster views stay public.
 	r.Route("/jobs", func(r chi.Router) {
-		r.Post("/", d.handleCreateJob)
-		r.Get("/", d.handleListJobs)
-		r.Get("/{id}", d.handleGetJob)
+		r.With(require(auth.ScopeJobsWrite)).Post("/", d.handleCreateJob)
+		r.With(require(auth.ScopeJobsRead)).Get("/", d.handleListJobs)
+		r.With(require(auth.ScopeJobsRead)).Get("/{id}", d.handleGetJob)
 	})
 
 	return r
@@ -202,6 +217,9 @@ func (d Deps) handleCreateJob(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if c, ok := auth.FromContext(req.Context()); ok {
+		d.Log.Info().Str("job_id", resp.Job.Id).Str("subject", c.Subject).Msg("job submitted")
+	}
 	w.Header().Set("Location", "/jobs/"+resp.Job.Id)
 	writeJSON(w, http.StatusCreated, renderJob(resp.Job))
 }

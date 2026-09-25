@@ -23,7 +23,12 @@
   #banner.converged { color: var(--good); border-color: var(--good); }
   #banner.diverged  { color: var(--serious); border-color: var(--serious); }
   #banner.degraded  { color: var(--ink-2); }
-  .controls { margin-left: auto; display: flex; gap: 8px; }
+  .controls { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .controls input { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+    padding: 6px 10px; font: inherit; font-size: 12px; width: 220px; }
+  .controls input:focus, button:focus-visible { outline: 2px solid var(--sm1); outline-offset: 1px; }
+  #authmsg { font-size: 12px; color: var(--ink-3); min-height: 1.2em; margin: -4px 0 12px; }
+  #authmsg.err { color: var(--serious); }
   button { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
   button:hover { border-color: var(--ink-3); }
   button:disabled { opacity: .5; cursor: wait; }
@@ -56,11 +61,14 @@
   <h1>IRONWORK <span>· CRDT convergence</span></h1>
   <div id="banner" class="degraded">● LOADING</div>
   <div class="controls">
+    <input id="token" type="password" autocomplete="off" spellcheck="false"
+           placeholder="Paste admin token (make -s admin-token)" aria-label="API token">
     <button id="jobs">Submit 5 jobs</button>
     <button id="partition">Partition</button>
     <button id="heal">Heal</button>
   </div>
 </header>
+<p id="authmsg">Viewing is public. Submitting jobs and partition/heal need a bearer JWT — paste one from <code>make -s admin-token</code>.</p>
 <div class="legend" id="legend"></div>
 <main id="panels"></main>
 <footer>Counters are G-Counters: each replica increments only its own shard; merge = pointwise max.
@@ -139,9 +147,35 @@ async function poll() {
   } catch (e) { /* gateway briefly away; keep polling */ }
 }
 
+// The job API and partition/heal require a bearer JWT. The token lives only
+// in this browser (localStorage), never in the page.
+const tokenInput = document.getElementById("token");
+const authMsg = document.getElementById("authmsg");
+try { tokenInput.value = localStorage.getItem("ironwork.token") || ""; } catch (e) {}
+tokenInput.addEventListener("change", () => {
+  try { localStorage.setItem("ironwork.token", tokenInput.value.trim()); } catch (e) {}
+});
+
+async function authedPost(path, body) {
+  const token = tokenInput.value.trim();
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  const resp = await fetch(path, { method: "POST", headers, body: body || "" });
+  if (resp.status === 401 || resp.status === 403) {
+    const detail = await resp.json().catch(() => ({}));
+    authMsg.className = "err";
+    authMsg.textContent = (resp.status === 401 ? "Not authenticated: " : "Not allowed: ") +
+      (detail.error || "check the token") + ". Run make -s admin-token and paste the result above.";
+    throw new Error("auth " + resp.status);
+  }
+  authMsg.className = "";
+  authMsg.textContent = "Authenticated.";
+  return resp;
+}
+
 async function act(button, path, body) {
   button.disabled = true;
-  try { await fetch(path, { method: "POST", body: body || "" }); } catch (e) {}
+  try { await authedPost(path, body); } catch (e) {}
   button.disabled = false;
   poll();
 }
@@ -150,9 +184,11 @@ document.getElementById("partition").onclick = e => act(e.target, "/crdt/partiti
 document.getElementById("heal").onclick = e => act(e.target, "/crdt/heal");
 document.getElementById("jobs").onclick = async e => {
   e.target.disabled = true;
-  for (let i = 0; i < 5; i++) {
-    try { await fetch("/jobs", { method: "POST", body: '{"name":"viz-demo","payload":{"duration_ms":700}}' }); } catch (err) {}
-  }
+  try {
+    for (let i = 0; i < 5; i++) {
+      await authedPost("/jobs", '{"name":"viz-demo","payload":{"duration_ms":700}}');
+    }
+  } catch (err) {}
   e.target.disabled = false;
 };
 

@@ -10,18 +10,17 @@ A background loader fires POST /jobs continuously (each request blocks up to
   - the worst single-request latency after the kill (a request that blocked
     in the router through the election).
 """
-import json, subprocess, sys, threading, time, urllib.request
+import json, subprocess, sys, threading, time
 
-GW = "http://localhost:8080"
+from common import request
 TRIALS = int(sys.argv[1]) if len(sys.argv) > 1 else 3
 
 
 def post_job(timeout=5.0):
-    req = urllib.request.Request(GW + "/jobs", data=b'{"name":"fo","payload":{"duration_ms":1}}',
-                                 headers={"Content-Type": "application/json"}, method="POST")
+    body = b'{"name":"fo","payload":{"duration_ms":1}}'
     t0 = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with request("/jobs", data=body, timeout=timeout) as r:
             r.read()
             return time.monotonic() - t0, True
     except Exception:
@@ -29,7 +28,7 @@ def post_job(timeout=5.0):
 
 
 def raft():
-    with urllib.request.urlopen(GW + "/raft", timeout=5) as r:
+    with request("/raft") as r:
         return json.load(r)
 
 

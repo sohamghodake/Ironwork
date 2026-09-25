@@ -5,21 +5,19 @@ Partition the two statemanager replicas (gossip off), drive job load so each
 replica's shard advances independently (divergence), then heal and time how
 long until both replicas report identical CRDT state again.
 """
-import json, subprocess, sys, time, urllib.request
+import json, subprocess, sys, time
 
-GW = "http://localhost:8080"
+from common import request
 TRIALS = int(sys.argv[1]) if len(sys.argv) > 1 else 5
 
 
 def get(path):
-    with urllib.request.urlopen(GW + path, timeout=5) as r:
+    with request(path) as r:
         return json.load(r)
 
 
 def post(path, body=b""):
-    req = urllib.request.Request(GW + path, data=body, method="POST",
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with request(path, data=body, method="POST") as r:
         return r.read()
 
 

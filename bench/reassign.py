@@ -6,22 +6,19 @@ time how long until the job is re-placed on a different worker. The reaper
 presumes a worker dead after its heartbeats stop for the dead-TTL (8s), then
 reclaims and re-enqueues its in-flight jobs.
 """
-import json, subprocess, sys, time, urllib.request
+import json, subprocess, sys, time
 
-GW = "http://localhost:8080"
+from common import request
 TRIALS = int(sys.argv[1]) if len(sys.argv) > 1 else 3
 
 
 def get(path):
-    with urllib.request.urlopen(GW + path, timeout=5) as r:
+    with request(path) as r:
         return json.load(r)
 
 
 def submit(dur_ms):
-    req = urllib.request.Request(GW + "/jobs",
-                                 data=json.dumps({"name": "reassign", "payload": {"duration_ms": dur_ms}}).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with request("/jobs", data=json.dumps({"name": "reassign", "payload": {"duration_ms": dur_ms}}).encode()) as r:
         return json.load(r)["id"]
 
 

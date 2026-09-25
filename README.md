@@ -68,6 +68,8 @@ make certs   # REQUIRED FIRST: all service-to-service gRPC is mutual TLS —
              # nothing connects without this material (mkcert, gitignored)
 make dev     # build + boot the full cluster
 curl -s localhost:8080/health
+
+export TOKEN=$(make -s admin-token)   # bearer JWT for the job API (see Authentication)
 ```
 
 Expected: HTTP 200 with every component `SERVING`:
@@ -93,22 +95,59 @@ See the failure detection work: `docker compose stop worker-2` flips `/health`
 to 503 with the failing component and reason; `docker compose start worker-2`
 recovers it.
 
+## Authentication
+
+The REST gateway authenticates callers with **bearer JWTs** (HS256). Service-to-
+service gRPC is separately secured with mutual TLS, so there are two layers:
+JWT at the public edge, mTLS on every internal hop.
+
+| Endpoint | Scope required |
+|---|---|
+| `POST /jobs` | `jobs:write` |
+| `GET /jobs`, `GET /jobs/{id}` | `jobs:read` |
+| `POST /crdt/partition`, `POST /crdt/heal` | `cluster:admin` |
+| `/health`, `/metrics`, `/raft`, `/workers`, `/outbox`, `/crdt`, `/` | public (read-only views) |
+
+Verification pins the algorithm to HS256 (so `alg: none` and algorithm-
+confusion tokens are rejected) and requires a matching `iss` and `aud`, a
+subject, and an unexpired `exp` (30s clock-skew leeway). A missing or invalid
+token gets **401** with a `WWW-Authenticate: Bearer` challenge; a valid token
+without the route's scope gets **403** `insufficient_scope`. The gateway logs
+the token's subject on every submission, and **refuses to start** without a
+secret of at least 32 bytes rather than serve an open API.
+
+```sh
+export TOKEN=$(make -s token)         # jobs:read jobs:write, valid 1h
+export TOKEN=$(make -s admin-token)   # + cluster:admin (partition/heal)
+go run ./cmd/token -sub alice -scope "jobs:read" -ttl 15m   # custom
+
+curl -s -X POST localhost:8080/jobs -d '{"name":"x"}'                 # 401
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs \
+  -d '{"name":"x"}'                                                   # 201
+```
+
+`make token` signs with `IRONWORK_JWT_SECRET`; compose and the Makefile share a
+**dev-only** fallback so the demo works out of the box — export your own secret
+for anything beyond local use. In production the tokens would come from an
+identity provider holding the same key. The CRDT dashboard has a token field
+for its Submit/Partition/Heal buttons (stored only in your browser).
+
 ## Job API (Phase 1)
 
 ```sh
 # Submit: sleeps 3s on a worker, then succeeds
-curl -s -X POST localhost:8080/jobs \
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs \
   -d '{"name":"demo","payload":{"duration_ms":3000}}'
 # → 201 {"id":"…","status":"scheduled","assigned_worker":"worker-1",…}
 
 # Watch it run: pending → scheduled → running → succeeded
-curl -s localhost:8080/jobs/<id>
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/jobs/<id>
 
 # List (filter: status=pending|scheduled|running|succeeded|failed)
-curl -s 'localhost:8080/jobs?status=running&limit=20'
+curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8080/jobs?status=running&limit=20'
 
 # Ask for a failure to see the error path
-curl -s -X POST localhost:8080/jobs -d '{"name":"doomed","payload":{"fail":true}}'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs -d '{"name":"doomed","payload":{"fail":true}}'
 ```
 
 Payload contract (stub executor): `{"duration_ms": <0-60000>,
@@ -151,7 +190,7 @@ it happens:
 
 ```sh
 docker compose stop scheduler-2       # if scheduler-2 is the leader
-curl -s -X POST localhost:8080/jobs -d '{"name":"failover-proof"}'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs -d '{"name":"failover-proof"}'
 docker compose start scheduler-2
 ```
 
@@ -177,7 +216,7 @@ execution attempts and a 60s placement budget for never-executed jobs.
 
 ```sh
 for i in $(seq 7); do
-  curl -s -X POST localhost:8080/jobs -d '{"name":"flood","payload":{"duration_ms":6000}}' &
+  curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs -d '{"name":"flood","payload":{"duration_ms":6000}}' &
 done; wait
 curl -s localhost:8080/workers    # workers at 2/2, extras pending
 # ...seconds later the reaper drains the queue: all 7 succeeded
@@ -186,9 +225,9 @@ curl -s localhost:8080/workers    # workers at 2/2, extras pending
 **See crash reassignment** — kill a worker mid-job:
 
 ```sh
-curl -s -X POST localhost:8080/jobs -d '{"name":"victim","payload":{"duration_ms":30000}}'
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs -d '{"name":"victim","payload":{"duration_ms":30000}}'
 docker compose kill worker-1      # SIGKILL, no graceful drain
-watch -n1 "curl -s localhost:8080/jobs/<id>"
+watch -n1 "curl -s -H 'Authorization: Bearer $TOKEN' localhost:8080/jobs/<id>"
 ```
 
 Timeline: ~8s of `running worker-1` (heartbeats aging), then the reaper logs
@@ -220,11 +259,11 @@ Partition, Heal), or from the CLI:
 
 ```sh
 curl -s localhost:8080/crdt/state        # both replicas identical → CONVERGED
-curl -s -X POST localhost:8080/crdt/partition   # gossip off on both replicas
-for i in $(seq 6); do curl -s -X POST localhost:8080/jobs \
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/crdt/partition   # gossip off on both replicas
+for i in $(seq 6); do curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs \
   -d '{"name":"split","payload":{"duration_ms":300}}' -o /dev/null; done
 curl -s localhost:8080/crdt/state        # shards diverge → DIVERGED
-curl -s -X POST localhost:8080/crdt/heal        # gossip back on
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/crdt/heal        # gossip back on
 curl -s localhost:8080/crdt/state        # one gossip round later → CONVERGED
 ```
 
@@ -255,14 +294,14 @@ scheduler that accepted it:
 
 ```sh
 docker compose stop worker-1 worker-2          # nothing can dispatch
-for i in $(seq 5); do curl -s -X POST localhost:8080/jobs \
+for i in $(seq 5); do curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs \
   -d '{"name":"durable","payload":{"duration_ms":400}}' -o /dev/null; done
 curl -s localhost:8080/outbox                  # {"pending":5, ...} — committed, undispatched
 
 docker compose kill $(…leader from /raft…)     # SIGKILL the leader mid-backlog
 docker compose start worker-1 worker-2         # bring workers back
 curl -s localhost:8080/outbox                  # the NEW leader's relay drains it to 0
-curl -s 'localhost:8080/jobs?limit=20'         # all five durable jobs succeeded
+curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8080/jobs?limit=20'         # all five durable jobs succeeded
 ```
 
 Every command committed before the crash is dispatched by a *different*
@@ -306,8 +345,8 @@ taken by other local stacks).
 ```
 proto/ironwork/v1/   contracts: JobService, WorkerService, StateService, HealthService
 gen/                 committed buf codegen output — never hand-edit
-cmd/                 gateway, scheduler, worker, statemanager, observer, migrate
-internal/            config, logging, tlsutil, raftnode, registry, reaper,
+cmd/                 gateway, scheduler, worker, statemanager, observer, migrate, token
+internal/            auth (JWT), config, logging, tlsutil, raftnode, registry, reaper,
                      outbox (dispatch relay), crdt, statesvc, gateway/observer logic
 migrations/          goose SQL — partitioned jobs table + dispatch outbox
 deploy/postgres/     primary replication init + replica bootstrap scripts
@@ -328,5 +367,5 @@ deploy/postgres/     primary replication init + replica bootstrap scripts
 | Later | Redis, then Kafka (replaces the outbox) | — |
 
 Stack: Go 1.23 · gRPC + buf remote plugins · pgx v5 · goose v3 · chi ·
-zerolog · viper · Prometheus · OpenTelemetry + Jaeger · Grafana ·
+zerolog · viper · golang-jwt · Prometheus · OpenTelemetry + Jaeger · Grafana ·
 hashicorp/raft · testify + testcontainers-go · golangci-lint.
