@@ -119,7 +119,7 @@ secret of at least 32 bytes rather than serve an open API.
 ```sh
 export TOKEN=$(make -s token)         # jobs:read jobs:write, valid 1h
 export TOKEN=$(make -s admin-token)   # + cluster:admin (partition/heal)
-go run ./cmd/token -sub alice -scope "jobs:read" -ttl 15m   # custom
+make -s token SUB=alice SCOPE="jobs:read" TTL=15m   # custom claims
 
 curl -s -X POST localhost:8080/jobs -d '{"name":"x"}'                 # 401
 curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs \

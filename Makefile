@@ -47,8 +47,13 @@ migrate: ## Apply migrations to localhost:5433 (outside compose)
 clean: down ## down + remove generated certs
 	rm -rf certs
 
-token: ## Print a 1h JWT with jobs:read jobs:write  (TOKEN=$(make -s token))
-	@go run ./cmd/token -sub dev -scope "jobs:read jobs:write"
+# Token claims; override e.g.  make -s token SUB=alice SCOPE="jobs:read" TTL=15m
+SUB   ?= dev
+SCOPE ?= jobs:read jobs:write
+TTL   ?= 1h
+
+token: ## Print a JWT (default jobs:read jobs:write, 1h; override SUB= SCOPE= TTL=)
+	@go run ./cmd/token -sub "$(SUB)" -scope "$(SCOPE)" -ttl $(TTL)
 
 admin-token: ## Print a 1h JWT that can also partition/heal the CRDT replicas
 	@go run ./cmd/token -sub admin -scope "jobs:read jobs:write cluster:admin"
