@@ -9,12 +9,22 @@ this directory (`bench/`) so the results are reproducible.
 - **Where:** single host, Docker Compose — 15 containers (5 app services ×
   their replicas, Postgres primary+replica, Prometheus, Grafana, Jaeger).
 - **Scale of the test cluster:** 3 schedulers (Raft), 2 workers (concurrency
-  cap 2 each), 2 statemanager (CRDT) replicas.
-- **Jobs are sleep-stubs** (they sleep for `duration_ms`, they don't compute).
-  So these numbers are about **resilience, consistency, and latency of the
-  control plane** — *not* raw compute throughput. Throughput claims are
-  deliberately omitted because on this setup they'd measure the stub sleep and
-  the 2-worker cap, not the system.
+  cap 2 each), 2 statemanager (CRDT) replicas. The compose cluster has since
+  grown a third worker for the live demo; `durability.py` stops all three.
+  Re-run the harness before quoting these numbers against the 3-worker
+  cluster.
+- **Since these runs:** retries now wait out an exponential backoff, and a
+  worker that restarts re-enqueues its own orphaned attempts at boot. So a
+  killed worker that Docker restarts hands its jobs back within seconds,
+  instead of after the 8s heartbeat dead-TTL that `reassign.py` measures
+  (that script's `docker compose kill` leaves the worker down, so it still
+  exercises the reaper path).
+- **Bench jobs use the `sleep` type** (they wait `duration_ms`; the CPU- and
+  I/O-bound types — `hash`, `primes`, `wordcount`, `http_fetch` — exist but
+  are not what these runs exercise). So these numbers are about **resilience,
+  consistency, and latency of the control plane** — *not* raw compute
+  throughput. Throughput claims are deliberately omitted because on this
+  setup they'd measure the sleep timer and the 2-worker cap, not the system.
 - **Trials:** each resilience metric is the median of N repeated trials
   (SIGKILL = `docker compose kill`, i.e. no graceful shutdown — worst case).
 

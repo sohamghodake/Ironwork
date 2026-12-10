@@ -1,8 +1,10 @@
-// Command gateway is the REST edge of the cluster. Job traffic routes to
-// whichever scheduler leads the Raft group (followers reject, the router walks
-// the set and caches the leader). The job API and cluster controls require a
-// bearer JWT (HS256, scoped); /health, /metrics, and the read-only cluster
-// views (/raft, /workers, /outbox, /crdt) are public.
+// Command gateway is the REST edge of the cluster and serves the live console.
+// Job traffic routes to whichever scheduler leads the Raft group (followers
+// reject, the router walks the set and caches the leader). The job API and
+// cluster controls require a bearer JWT (HS256, scoped); /health, /metrics,
+// and the read-only cluster views (/raft, /workers, /outbox, /stats, /crdt)
+// are public. In demo mode (IRONWORK_DEMO_MODE) visitors get short-lived
+// tokens from POST /demo/token and every route is rate-limited per client.
 package main
 
 import (
@@ -19,6 +21,7 @@ import (
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/app"
 	"github.com/sohamghodake/ironwork/internal/auth"
+	"github.com/sohamghodake/ironwork/internal/chaosclient"
 	"github.com/sohamghodake/ironwork/internal/crdtview"
 	"github.com/sohamghodake/ironwork/internal/gatewayhttp"
 	"github.com/sohamghodake/ironwork/internal/grpcx"
@@ -59,15 +62,40 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("configure JWT auth")
 	}
+	if cfg.DemoMode {
+		if err := gatewayhttp.CheckDemoSecret(cfg.JWTSecret); err != nil {
+			log.Fatal().Err(err).Msg("refusing to start a public demo")
+		}
+	}
 
-	handler := gatewayhttp.NewRouter(gatewayhttp.Deps{
+	deps := gatewayhttp.Deps{
 		Health: ironworkv1.NewHealthServiceClient(obsConn),
 		Jobs:   router,
 		Raft:   router,
 		CRDT:   crdt,
 		Auth:   verifier,
-		Log:    log,
-	})
+		UI:     gatewayhttp.UIConfig{ChaosEnabled: cfg.ChaosEnabled, Links: cfg.Links},
+		Demo: gatewayhttp.DemoConfig{
+			Enabled:    cfg.DemoMode,
+			TrustProxy: cfg.TrustProxy,
+			IssueToken: func(subject string, scopes []string, ttl time.Duration) (string, error) {
+				return auth.Issue(cfg.JWTSecret, cfg.JWTIssuer, cfg.JWTAudience, subject, scopes, ttl, time.Now())
+			},
+		},
+		Log: log,
+	}
+
+	// Fault injection reaches every scheduler and worker directly.
+	if cfg.ChaosEnabled {
+		chaos, err := chaosclient.New(cfg.Schedulers, cfg.Workers, clientTLS)
+		if err != nil {
+			log.Fatal().Err(err).Msg("create chaos client")
+		}
+		defer chaos.Close()
+		deps.Chaos = chaos
+	}
+
+	handler := gatewayhttp.NewRouter(deps)
 
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -87,7 +115,8 @@ func main() {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Info().Str("addr", cfg.HTTPAddr).Int("schedulers", len(cfg.Schedulers)).Msg("HTTP server listening")
+	log.Info().Str("addr", cfg.HTTPAddr).Int("schedulers", len(cfg.Schedulers)).
+		Bool("demo_mode", cfg.DemoMode).Bool("chaos", cfg.ChaosEnabled).Msg("HTTP server listening")
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal().Err(err).Msg("serve")
 	}

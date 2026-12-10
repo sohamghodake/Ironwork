@@ -157,6 +157,28 @@ func (r *Router) ListJobs(ctx context.Context, in *ironworkv1.ListJobsRequest, o
 	})
 }
 
+// CancelJob routes to the current leader (cancellation is a leader-gated
+// write, like submission).
+func (r *Router) CancelJob(ctx context.Context, in *ironworkv1.CancelJobRequest, opts ...grpc.CallOption) (*ironworkv1.CancelJobResponse, error) {
+	return route(r, ctx, func(c ironworkv1.JobServiceClient) (*ironworkv1.CancelJobResponse, error) {
+		return c.CancelJob(ctx, in, opts...)
+	})
+}
+
+// ListJobEvents is a plain Postgres read any scheduler can serve.
+func (r *Router) ListJobEvents(ctx context.Context, in *ironworkv1.ListJobEventsRequest, opts ...grpc.CallOption) (*ironworkv1.ListJobEventsResponse, error) {
+	return route(r, ctx, func(c ironworkv1.JobServiceClient) (*ironworkv1.ListJobEventsResponse, error) {
+		return c.ListJobEvents(ctx, in, opts...)
+	})
+}
+
+// GetJobStats is a plain Postgres read any scheduler can serve.
+func (r *Router) GetJobStats(ctx context.Context, in *ironworkv1.GetJobStatsRequest, opts ...grpc.CallOption) (*ironworkv1.GetJobStatsResponse, error) {
+	return route(r, ctx, func(c ironworkv1.JobServiceClient) (*ironworkv1.GetJobStatsResponse, error) {
+		return c.GetJobStats(ctx, in, opts...)
+	})
+}
+
 // GetOutboxStats is a plain Postgres read any scheduler can serve.
 func (r *Router) GetOutboxStats(ctx context.Context, in *ironworkv1.GetOutboxStatsRequest, opts ...grpc.CallOption) (*ironworkv1.GetOutboxStatsResponse, error) {
 	return route(r, ctx, func(c ironworkv1.JobServiceClient) (*ironworkv1.GetOutboxStatsResponse, error) {

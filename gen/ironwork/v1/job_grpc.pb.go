@@ -22,6 +22,9 @@ const (
 	JobService_SubmitJob_FullMethodName      = "/ironwork.v1.JobService/SubmitJob"
 	JobService_GetJob_FullMethodName         = "/ironwork.v1.JobService/GetJob"
 	JobService_ListJobs_FullMethodName       = "/ironwork.v1.JobService/ListJobs"
+	JobService_CancelJob_FullMethodName      = "/ironwork.v1.JobService/CancelJob"
+	JobService_ListJobEvents_FullMethodName  = "/ironwork.v1.JobService/ListJobEvents"
+	JobService_GetJobStats_FullMethodName    = "/ironwork.v1.JobService/GetJobStats"
 	JobService_GetOutboxStats_FullMethodName = "/ironwork.v1.JobService/GetOutboxStats"
 )
 
@@ -31,11 +34,24 @@ const (
 //
 // JobService is the client-facing API for submitting and inspecting jobs.
 // A job is a unit of work to be placed on and executed by a worker node.
-// Phase 0/1 jobs are trivial stubs (sleep + return).
+// The payload is a typed JSON document: "type" selects the worker's handler
+// (sleep, hash, primes, wordcount, http_fetch, mandelbrot) and the other
+// fields are its parameters; the worker stores the handler's output in
+// Job.result. Execution policy (priority, attempt budget, per-attempt
+// timeout) travels beside the payload, not inside it.
 type JobServiceClient interface {
 	SubmitJob(ctx context.Context, in *SubmitJobRequest, opts ...grpc.CallOption) (*SubmitJobResponse, error)
 	GetJob(ctx context.Context, in *GetJobRequest, opts ...grpc.CallOption) (*GetJobResponse, error)
 	ListJobs(ctx context.Context, in *ListJobsRequest, opts ...grpc.CallOption) (*ListJobsResponse, error)
+	// CancelJob stops a job that has not finished: a pending job never runs,
+	// a running one has its attempt interrupted on the worker. Leader-only.
+	CancelJob(ctx context.Context, in *CancelJobRequest, opts ...grpc.CallOption) (*CancelJobResponse, error)
+	// ListJobEvents returns a job's timeline: submission, each dispatch and
+	// attempt, handler log lines, retries, reclaims, and the outcome.
+	ListJobEvents(ctx context.Context, in *ListJobEventsRequest, opts ...grpc.CallOption) (*ListJobEventsResponse, error)
+	// GetJobStats summarizes the job table: counts by status and recent
+	// throughput. Served by any scheduler — a plain Postgres read.
+	GetJobStats(ctx context.Context, in *GetJobStatsRequest, opts ...grpc.CallOption) (*GetJobStatsResponse, error)
 	// GetOutboxStats reports the transactional dispatch outbox's backlog
 	// (Phase 6). Served by any scheduler — a plain Postgres read.
 	GetOutboxStats(ctx context.Context, in *GetOutboxStatsRequest, opts ...grpc.CallOption) (*GetOutboxStatsResponse, error)
@@ -79,6 +95,36 @@ func (c *jobServiceClient) ListJobs(ctx context.Context, in *ListJobsRequest, op
 	return out, nil
 }
 
+func (c *jobServiceClient) CancelJob(ctx context.Context, in *CancelJobRequest, opts ...grpc.CallOption) (*CancelJobResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelJobResponse)
+	err := c.cc.Invoke(ctx, JobService_CancelJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *jobServiceClient) ListJobEvents(ctx context.Context, in *ListJobEventsRequest, opts ...grpc.CallOption) (*ListJobEventsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListJobEventsResponse)
+	err := c.cc.Invoke(ctx, JobService_ListJobEvents_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *jobServiceClient) GetJobStats(ctx context.Context, in *GetJobStatsRequest, opts ...grpc.CallOption) (*GetJobStatsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetJobStatsResponse)
+	err := c.cc.Invoke(ctx, JobService_GetJobStats_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *jobServiceClient) GetOutboxStats(ctx context.Context, in *GetOutboxStatsRequest, opts ...grpc.CallOption) (*GetOutboxStatsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetOutboxStatsResponse)
@@ -95,11 +141,24 @@ func (c *jobServiceClient) GetOutboxStats(ctx context.Context, in *GetOutboxStat
 //
 // JobService is the client-facing API for submitting and inspecting jobs.
 // A job is a unit of work to be placed on and executed by a worker node.
-// Phase 0/1 jobs are trivial stubs (sleep + return).
+// The payload is a typed JSON document: "type" selects the worker's handler
+// (sleep, hash, primes, wordcount, http_fetch, mandelbrot) and the other
+// fields are its parameters; the worker stores the handler's output in
+// Job.result. Execution policy (priority, attempt budget, per-attempt
+// timeout) travels beside the payload, not inside it.
 type JobServiceServer interface {
 	SubmitJob(context.Context, *SubmitJobRequest) (*SubmitJobResponse, error)
 	GetJob(context.Context, *GetJobRequest) (*GetJobResponse, error)
 	ListJobs(context.Context, *ListJobsRequest) (*ListJobsResponse, error)
+	// CancelJob stops a job that has not finished: a pending job never runs,
+	// a running one has its attempt interrupted on the worker. Leader-only.
+	CancelJob(context.Context, *CancelJobRequest) (*CancelJobResponse, error)
+	// ListJobEvents returns a job's timeline: submission, each dispatch and
+	// attempt, handler log lines, retries, reclaims, and the outcome.
+	ListJobEvents(context.Context, *ListJobEventsRequest) (*ListJobEventsResponse, error)
+	// GetJobStats summarizes the job table: counts by status and recent
+	// throughput. Served by any scheduler — a plain Postgres read.
+	GetJobStats(context.Context, *GetJobStatsRequest) (*GetJobStatsResponse, error)
 	// GetOutboxStats reports the transactional dispatch outbox's backlog
 	// (Phase 6). Served by any scheduler — a plain Postgres read.
 	GetOutboxStats(context.Context, *GetOutboxStatsRequest) (*GetOutboxStatsResponse, error)
@@ -121,6 +180,15 @@ func (UnimplementedJobServiceServer) GetJob(context.Context, *GetJobRequest) (*G
 }
 func (UnimplementedJobServiceServer) ListJobs(context.Context, *ListJobsRequest) (*ListJobsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListJobs not implemented")
+}
+func (UnimplementedJobServiceServer) CancelJob(context.Context, *CancelJobRequest) (*CancelJobResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelJob not implemented")
+}
+func (UnimplementedJobServiceServer) ListJobEvents(context.Context, *ListJobEventsRequest) (*ListJobEventsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListJobEvents not implemented")
+}
+func (UnimplementedJobServiceServer) GetJobStats(context.Context, *GetJobStatsRequest) (*GetJobStatsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetJobStats not implemented")
 }
 func (UnimplementedJobServiceServer) GetOutboxStats(context.Context, *GetOutboxStatsRequest) (*GetOutboxStatsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetOutboxStats not implemented")
@@ -200,6 +268,60 @@ func _JobService_ListJobs_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
+func _JobService_CancelJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelJobRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(JobServiceServer).CancelJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: JobService_CancelJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(JobServiceServer).CancelJob(ctx, req.(*CancelJobRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _JobService_ListJobEvents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListJobEventsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(JobServiceServer).ListJobEvents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: JobService_ListJobEvents_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(JobServiceServer).ListJobEvents(ctx, req.(*ListJobEventsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _JobService_GetJobStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetJobStatsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(JobServiceServer).GetJobStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: JobService_GetJobStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(JobServiceServer).GetJobStats(ctx, req.(*GetJobStatsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _JobService_GetOutboxStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetOutboxStatsRequest)
 	if err := dec(in); err != nil {
@@ -236,6 +358,18 @@ var JobService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListJobs",
 			Handler:    _JobService_ListJobs_Handler,
+		},
+		{
+			MethodName: "CancelJob",
+			Handler:    _JobService_CancelJob_Handler,
+		},
+		{
+			MethodName: "ListJobEvents",
+			Handler:    _JobService_ListJobEvents_Handler,
+		},
+		{
+			MethodName: "GetJobStats",
+			Handler:    _JobService_GetJobStats_Handler,
 		},
 		{
 			MethodName: "GetOutboxStats",

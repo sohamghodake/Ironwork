@@ -1,0 +1,1587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ironwork Live Console</title>
+<meta name="description" content="Live console for Ironwork, a distributed job scheduler in Go: run scenarios, inject faults, and watch the cluster recover.">
+<style>
+  /* Mission-control dark theme. Status colors (good/warn/crit) are reserved
+     for state and always paired with a label; workers get their own hues. */
+  :root {
+    color-scheme: dark;
+    --bg: #0e0f11; --panel: #16181b; --panel-2: #1c1f23; --panel-3: #23272c;
+    --line: #2a2e33; --line-2: #383d44;
+    --ink: #f1f1ec; --ink-2: #b9b8ae; --ink-3: #807f77;
+    --accent: #5b9dff; --good: #36c47e; --warn: #e9a53b; --crit: #f05d5d; --serious: #f08a5d;
+    --mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button { font: inherit; color: inherit; }
+  code, .mono { font-family: var(--mono); }
+  code { font-size: .92em; background: var(--panel-3); padding: 1px 5px; border-radius: 4px; }
+  .dim { color: var(--ink-3); }
+  .num { font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
+
+  /* --- header --- */
+  header.top {
+    position: sticky; top: 0; z-index: 20; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px;
+    padding: 10px 18px; background: rgba(14, 15, 17, .92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line);
+  }
+  .brand { font: 600 15px var(--mono); letter-spacing: .08em; white-space: nowrap; }
+  .brand .sub { color: var(--ink-3); font-weight: 400; letter-spacing: .04em; }
+  .pill { font: 600 12px var(--mono); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--ink-3); white-space: nowrap; }
+  .pill.ok { color: var(--good); border-color: color-mix(in srgb, var(--good) 60%, transparent); }
+  .pill.bad { color: var(--serious); border-color: color-mix(in srgb, var(--serious) 60%, transparent); }
+  .kpis { display: flex; gap: 16px; flex-wrap: wrap; }
+  .kpi { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+  .kpi b { font: 600 15px var(--mono); font-variant-numeric: tabular-nums; }
+  .kpi span { font-size: 11px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .07em; }
+  .kpi.failed b { color: var(--crit); }
+  .links { margin-left: auto; display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+  .ident { font: 12px var(--mono); color: var(--ink-2); display: flex; align-items: center; gap: 8px; }
+  .ident .who { padding: 2px 9px; border-radius: 999px; background: var(--panel-3); border: 1px solid var(--line-2); }
+  .linkbtn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 12px; }
+
+  .tokenbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 18px; background: #1d1a12; border-bottom: 1px solid #4a3d1c; font-size: 13px; }
+  .tokenbar input { flex: 1; min-width: 220px; }
+
+  /* --- intro --- */
+  .intro { margin: 14px 18px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0 16px; }
+  .intro summary { cursor: pointer; padding: 11px 0; font-weight: 600; color: var(--ink-2); list-style: none; display: flex; align-items: center; gap: 8px; }
+  .intro summary::-webkit-details-marker { display: none; }
+  .intro summary::before { content: "▸"; color: var(--ink-3); transition: transform .15s; }
+  .intro[open] summary::before { transform: rotate(90deg); }
+  .intro-body { display: grid; grid-template-columns: 1.3fr 1fr; gap: 6px 28px; padding-bottom: 14px; color: var(--ink-2); font-size: 13.5px; }
+  .intro-body p { margin: 0 0 8px; }
+  .intro-body ul { margin: 0; padding-left: 18px; }
+  .intro-body li { margin-bottom: 3px; }
+  .arch { font: 12px/1.7 var(--mono); color: var(--ink-3); }
+  .arch b { color: var(--ink-2); font-weight: 500; }
+
+  /* --- layout --- */
+  main {
+    display: grid; gap: 14px; padding: 14px 18px 32px; align-items: start;
+    grid-template-columns: 330px minmax(0, 1fr) 310px; grid-template-areas: "left center right";
+  }
+  .left { grid-area: left; } .center { grid-area: center; } .right { grid-area: right; }
+  .col { display: grid; gap: 14px; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  h2 { margin: 0; font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--ink-3); }
+  .card-head .spacer { flex: 1; }
+
+  .btn { background: var(--panel-3); border: 1px solid var(--line-2); border-radius: 7px; padding: 5px 12px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+  .btn:hover:not(:disabled) { border-color: var(--ink-3); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #06101f; font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn.small { padding: 2px 8px; font-size: 12px; border-radius: 6px; }
+  .btn.danger { color: #ffb3b3; border-color: #5a2d2d; background: #2a1819; }
+  .btn.danger:hover:not(:disabled) { border-color: var(--crit); }
+  input, select, textarea { background: var(--bg); color: var(--ink); border: 1px solid var(--line-2); border-radius: 7px; padding: 6px 9px; font: 13px var(--sans); }
+  textarea { font: 12.5px/1.45 var(--mono); width: 100%; resize: vertical; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  /* --- scenarios --- */
+  .scenarios { display: grid; gap: 8px; }
+  .sc { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; padding: 10px 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+  .sc.running { border-color: var(--accent); }
+  .sc-title { font-weight: 600; font-size: 13.5px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .sc-tag { font: 11px var(--mono); color: var(--ink-3); font-weight: 400; }
+  .sc-tag.fault { color: var(--serious); }
+  .sc-desc { grid-column: 1 / -1; font-size: 12.5px; color: var(--ink-2); line-height: 1.45; }
+  .sc .btn { grid-row: 1; grid-column: 2; }
+
+  /* --- narrator --- */
+  .narr ol { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow-y: auto; font-size: 12.8px; line-height: 1.5; }
+  .narr li { display: grid; grid-template-columns: 58px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .narr li:first-child { border-top: 0; }
+  .narr time { font: 11px var(--mono); color: var(--ink-3); padding-top: 2px; }
+  .narr .m { color: var(--ink-2); overflow-wrap: anywhere; }
+  .narr .n-head .m { color: var(--ink); font-weight: 600; }
+  .narr .n-ok .m::before { content: "✓ "; color: var(--good); }
+  .narr .n-warn .m::before { content: "⚡ "; color: var(--warn); }
+  .narr .n-err .m::before { content: "✕ "; color: var(--crit); }
+  .narr .n-cluster .m { color: var(--ink-3); }
+  .narr .n-cluster .m::before { content: "◆ "; color: var(--ink-3); }
+  .narr .n-tip .m { color: var(--ink-3); font-style: italic; }
+  .narr .src { font: 11px var(--mono); color: var(--ink-3); margin-right: 4px; }
+  .narr a { cursor: pointer; white-space: nowrap; }
+  .narr li.narr-empty { display: block; color: var(--ink-3); font-size: 13px; padding: 4px 0; }
+
+  /* --- stage --- */
+  .stage { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 16px; align-items: start; }
+  .stage-wrap { position: relative; width: 100%; max-width: 620px; aspect-ratio: 1; background: #0a0b0d; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .stage-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #stageOverlay { cursor: pointer; }
+  .stage-empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--ink-3); font-size: 13px; }
+  .stage-empty div { max-width: 300px; }
+  .stage-empty .btn { margin-top: 12px; }
+  .stage-side { font-size: 12.5px; color: var(--ink-2); display: grid; gap: 12px; }
+  .stage-side .big { font: 600 22px var(--mono); color: var(--ink); font-variant-numeric: tabular-nums; }
+  .legend { display: grid; gap: 6px; }
+  .legend div { display: flex; align-items: center; gap: 8px; font: 12px var(--mono); }
+  .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+  .bar { height: 6px; background: var(--panel-3); border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+  .toggle { display: flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
+
+  /* --- jobs table --- */
+  .filters { display: flex; gap: 4px; }
+  .filters button { background: none; border: 1px solid transparent; border-radius: 6px; padding: 2px 9px; cursor: pointer; font-size: 12.5px; color: var(--ink-3); }
+  .filters button[aria-pressed="true"] { color: var(--ink); border-color: var(--line-2); background: var(--panel-3); }
+  .tablewrap { max-height: 520px; overflow: auto; margin: 0 -16px -14px; border-top: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { position: sticky; top: 0; background: var(--panel); text-align: left; font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--ink-3); padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 1; }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+  th:first-child, td:first-child { padding-left: 16px; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--panel-2); }
+  tbody tr.sel { background: var(--panel-3); }
+  td.jname { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  .jid { font: 11px var(--mono); color: var(--ink-3); }
+  .empty { padding: 26px 16px; color: var(--ink-3); text-align: center; white-space: normal; cursor: default; }
+  .wchip { display: inline-flex; align-items: center; gap: 6px; font: 12px var(--mono); }
+  .prog { display: flex; align-items: center; gap: 8px; min-width: 120px; font: 12px var(--mono); color: var(--ink-2); }
+  .prog .bar { flex: 1; min-width: 50px; }
+
+  .st { display: inline-flex; align-items: center; gap: 7px; font: 12px var(--mono); }
+  .st::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+  .st-pending { color: var(--ink-3); }
+  .st-scheduled { color: #9cc2ff; }
+  .st-running { color: var(--accent); }
+  .st-running::before { animation: pulse 1.1s ease-in-out infinite; }
+  .st-succeeded { color: var(--good); }
+  .st-failed { color: var(--crit); }
+  .st-cancelled { color: var(--ink-3); }
+  .st-cancelled::before { background: transparent; border: 1.5px solid currentColor; }
+  @keyframes pulse { 50% { opacity: .25; } }
+
+  /* --- cluster column --- */
+  .node { padding: 8px 0; border-top: 1px solid var(--line); }
+  .node:first-child { border-top: 0; padding-top: 2px; }
+  .lead { min-width: 0; }
+  .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .row .spacer { flex: 1; }
+  .row .name { font: 13px var(--mono); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .tag { font: 11px var(--mono); padding: 0 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--ink-3); white-space: nowrap; }
+  .tag.leader { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+  .tag.good { color: var(--good); border-color: color-mix(in srgb, var(--good) 55%, transparent); }
+  .tag.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+  .tag.crit { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 55%, transparent); }
+  .sub { font: 11.5px var(--mono); color: var(--ink-3); margin-top: 4px; display: flex; gap: 10px; align-items: center; }
+  .slots { display: flex; gap: 3px; }
+  .slots i { width: 14px; height: 8px; border-radius: 2px; background: var(--panel-3); border: 1px solid var(--line-2); }
+  .slots i.on { background: currentColor; border-color: currentColor; }
+  .acts { display: flex; gap: 4px; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12.5px; margin: 0; }
+  .kv dt { color: var(--ink-3); }
+  .kv dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .health { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; font: 12px var(--mono); }
+  .health div { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cooldown { font: 11.5px var(--mono); color: var(--warn); margin-top: 8px; }
+
+  /* --- drawer --- */
+  .drawer {
+    position: fixed; top: 0; right: 0; z-index: 40; height: 100vh; height: 100dvh; width: min(580px, 100vw);
+    background: var(--panel); border-left: 1px solid var(--line-2); box-shadow: -18px 0 40px rgba(0, 0, 0, .45);
+    transform: translateX(105%); transition: transform .22s ease; display: flex; flex-direction: column;
+  }
+  .drawer.open { transform: none; }
+  .drawer-head { display: flex; gap: 12px; align-items: flex-start; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
+  .drawer-head h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+  .drawer-head .grow { flex: 1; min-width: 0; }
+  .drawer-body { overflow-y: auto; padding: 14px 18px 30px; display: grid; gap: 18px; }
+  .drawer h4 { margin: 0 0 8px; font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--ink-3); }
+  .meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .meta div { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; min-width: 0; }
+  .meta .lbl { display: block; font-size: 10.5px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .07em; }
+  .meta b { font: 500 13px var(--mono); overflow-wrap: anywhere; }
+  .err-box { background: #2a1819; border: 1px solid #5a2d2d; color: #ffc4c4; border-radius: 7px; padding: 8px 10px; font: 12.5px var(--mono); overflow-wrap: anywhere; }
+  pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 10px 12px; font: 12px/1.5 var(--mono); overflow: auto; max-height: 260px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .resimg { display: block; max-width: 100%; border-radius: 6px; border: 1px solid var(--line); image-rendering: auto; margin-bottom: 10px; }
+  .timeline { list-style: none; margin: 0; padding: 0; }
+  .timeline li { display: grid; grid-template-columns: 62px 1fr; gap: 2px 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 12.8px; }
+  .timeline li:first-child { border-top: 0; }
+  .timeline .t { font: 11px var(--mono); color: var(--ink-3); padding-top: 2px; }
+  .timeline .h { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .timeline .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .05em; }
+  .timeline .s { font: 11px var(--mono); color: var(--ink-3); }
+  .timeline .msg { grid-column: 2; color: var(--ink-2); overflow-wrap: anywhere; }
+  .k-succeeded { color: var(--good); } .k-failed { color: var(--crit); } .k-retry { color: var(--warn); }
+  .k-fenced, .k-reclaimed { color: var(--serious); } .k-cancelled { color: var(--ink-2); }
+  .k-dispatched, .k-started { color: var(--accent); } .k-log { color: var(--ink-3); } .k-queued, .k-submitted { color: var(--ink-2); }
+  .copyrow { display: flex; gap: 8px; align-items: flex-start; }
+  .copyrow pre { flex: 1; }
+
+  /* --- dialog --- */
+  dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--line-2); border-radius: 12px; padding: 0; width: min(640px, calc(100vw - 32px)); box-shadow: 0 30px 80px rgba(0, 0, 0, .6); }
+  dialog::backdrop { background: rgba(0, 0, 0, .55); }
+  dialog form { padding: 18px 20px; display: grid; gap: 12px; }
+  dialog h3 { margin: 0; font-size: 16px; }
+  dialog label { display: grid; gap: 4px; font-size: 12px; color: var(--ink-3); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .grid3 { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 12px; }
+  .hint { margin: 0; font-size: 12.5px; color: var(--ink-2); }
+  .ferr { color: var(--crit); font-size: 12.5px; min-height: 1em; }
+  dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 0; padding: 0; }
+  .pri { display: flex; align-items: center; gap: 8px; } .pri input { flex: 1; }
+
+  /* --- toasts --- */
+  #toasts { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 60; display: grid; gap: 8px; width: min(520px, calc(100vw - 32px)); pointer-events: none; }
+  .toast { background: var(--panel-3); border: 1px solid var(--line-2); border-radius: 8px; padding: 9px 14px; font-size: 13px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+  .toast.err { border-color: #6b3030; color: #ffc4c4; }
+
+  footer { padding: 0 18px 28px; color: var(--ink-3); font-size: 12px; }
+
+  @media (max-width: 1180px) {
+    main { grid-template-columns: 320px minmax(0, 1fr); grid-template-areas: "left center" "right center"; }
+  }
+  @media (max-width: 1000px) {
+    .stage { grid-template-columns: minmax(0, 1fr); }
+    .intro-body { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 760px) {
+    header.top { padding: 10px 16px; }
+    .links { margin-left: 0; }
+    main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "left" "center" "right"; padding: 12px 16px 28px; }
+    .intro { margin: 12px 16px 0; }
+    .meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid2, .grid3 { grid-template-columns: 1fr; }
+    footer { padding: 0 16px 24px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .st-running::before { animation: none; }
+    .drawer, .bar i { transition: none; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">◆ IRONWORK <span class="sub">live console</span></div>
+  <div id="health" class="pill" title="Aggregated cluster health from the observer">● connecting…</div>
+  <div class="kpis" id="kpis" aria-live="off"></div>
+  <nav class="links" id="links"><a href="/panel">Instrument panel</a><a href="/crdt">CRDT</a></nav>
+  <div class="ident" id="ident"></div>
+</header>
+
+<div class="tokenbar" id="tokenBar" hidden>
+  <span>The job API needs a JWT. Mint one with <code>make token</code> and paste it here:</span>
+  <input id="tokenInput" type="password" placeholder="eyJhbGciOi…" autocomplete="off" aria-label="JWT bearer token">
+  <button class="btn primary" id="tokenSave">Use token</button>
+</div>
+
+<details class="intro" id="intro" open>
+  <summary>What am I looking at?</summary>
+  <div class="intro-body">
+    <div>
+      <p><b>Ironwork</b> is a distributed job scheduler written in Go, and everything on this page is live. Jobs do real work: they render fractals, search for proof-of-work nonces, sieve primes, count words and fetch URLs. They run with retries, timeouts, priorities and cancellation, and every step lands on a per-job timeline.</p>
+      <p>Pick a <b>scenario</b> on the left and the narrator explains what the cluster is doing. Click any job (or any render tile) to see its timeline. You can also crash schedulers and workers, or cut a worker off from the network, from the right-hand column.</p>
+    </div>
+    <div class="arch">
+      <div><b>3 schedulers</b> · Raft consensus, one leader places jobs</div>
+      <div><b>Postgres</b> · jobs + transactional outbox as the queue</div>
+      <div><b>workers</b> · heartbeats, leases, attempt-number fencing</div>
+      <div><b>2 state replicas</b> · CRDT counters gossiped over gRPC</div>
+      <div><b>gateway</b> · REST + JWT, mTLS gRPC inside</div>
+      <div><b>observability</b> · Prometheus, Grafana, OpenTelemetry traces</div>
+    </div>
+  </div>
+</details>
+
+<main>
+  <div class="col left">
+    <section class="card" aria-labelledby="scH">
+      <div class="card-head"><h2 id="scH">Scenarios</h2><span class="spacer"></span><button class="btn small" id="stopBtn" hidden>Stop</button></div>
+      <div class="scenarios" id="scenarios"></div>
+    </section>
+    <section class="card narr" aria-labelledby="nH">
+      <div class="card-head"><h2 id="nH">Narrator</h2><span class="spacer"></span><button class="linkbtn" id="clearLog">clear</button></div>
+      <ol id="log" aria-live="polite"><li class="narr-empty" id="logEmpty">Run a scenario and the play-by-play shows up here. Cluster events (leader changes, workers dying and coming back) are logged too, whoever caused them.</li></ol>
+    </section>
+  </div>
+
+  <div class="col center">
+    <section class="card" aria-labelledby="stH">
+      <div class="card-head">
+        <h2 id="stH">Render stage</h2><span class="spacer"></span>
+        <select id="viewSel" aria-label="Region to render"></select>
+        <label class="toggle"><input type="checkbox" id="showWorkers" checked> worker outlines</label>
+      </div>
+      <div class="stage">
+        <div class="stage-wrap" id="stageWrap">
+          <canvas id="stageBase" width="768" height="768"></canvas>
+          <canvas id="stageOverlay" width="768" height="768" aria-label="Render tiles: click one to open its job"></canvas>
+          <div class="stage-empty" id="stageEmpty"><div>One Mandelbrot image becomes 36 jobs. Each tile is outlined in the color of the worker that renders it.<br><button class="btn primary" id="stageGo">Render across the cluster</button></div></div>
+        </div>
+        <div class="stage-side" id="stageSide"></div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="jH">
+      <div class="card-head">
+        <h2 id="jH">Jobs</h2>
+        <div class="filters" role="group" aria-label="Filter jobs" id="filters">
+          <button data-f="all">All</button><button data-f="mine">Mine</button><button data-f="active">Active</button><button data-f="failed">Failed</button>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn primary small" id="newJobBtn">+ New job</button>
+      </div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Status</th><th>Job</th><th>Type</th><th title="Priority 0–9">Pri</th><th>Worker</th><th title="Attempt / max attempts">Try</th><th>Progress</th></tr></thead>
+          <tbody id="jobRows"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div class="col right">
+    <section class="card" aria-labelledby="rH">
+      <div class="card-head"><h2 id="rH">Schedulers · Raft</h2></div>
+      <div id="raft"><p class="dim">…</p></div>
+    </section>
+    <section class="card" aria-labelledby="wH">
+      <div class="card-head"><h2 id="wH">Workers</h2></div>
+      <div id="workers"><p class="dim">…</p></div>
+      <div class="cooldown" id="cooldown" hidden></div>
+    </section>
+    <section class="card" aria-labelledby="qH">
+      <div class="card-head"><h2 id="qH">Queue</h2></div>
+      <div id="queue"><p class="dim">…</p></div>
+    </section>
+    <section class="card" aria-labelledby="hH">
+      <div class="card-head"><h2 id="hH">Components</h2></div>
+      <div id="healthList" class="health"></div>
+    </section>
+  </div>
+</main>
+
+<footer id="footer">Polling the gateway's REST API, the same API you can call with curl (open <b>+ New job</b> to see the command).</footer>
+
+<aside class="drawer" id="drawer" aria-label="Job details" aria-hidden="true">
+  <div class="drawer-head">
+    <div class="grow"><h3 id="dTitle">Job</h3><div class="jid" id="dId"></div></div>
+    <button class="btn small" id="dClose" aria-label="Close job details">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div id="dMeta"></div>
+    <div id="dActions"></div>
+    <div id="dResult"></div>
+    <div id="dTimeline"></div>
+    <div id="dPayload"></div>
+  </div>
+</aside>
+
+<dialog id="newJob" aria-labelledby="njH">
+  <form id="jobForm" novalidate>
+    <h3 id="njH">Submit a job</h3>
+    <div class="grid2">
+      <label>Type<select id="fType"></select></label>
+      <label>Name<input id="fName" maxlength="200" required></label>
+    </div>
+    <p class="hint" id="fHint"></p>
+    <label>Payload (JSON)<textarea id="fPayload" rows="7" spellcheck="false"></textarea></label>
+    <div class="grid3">
+      <label>Priority (0–9, higher runs first)<span class="pri"><input type="range" min="0" max="9" value="5" id="fPri"><output id="fPriOut" class="mono">5</output></span></label>
+      <label>Max attempts<input type="number" min="1" max="10" value="3" id="fAtt"></label>
+      <label>Timeout per attempt (ms)<input type="number" min="100" max="300000" step="100" value="120000" id="fTo"></label>
+    </div>
+    <details><summary class="dim" style="cursor:pointer;font-size:12.5px">The same request with curl</summary><div class="copyrow" style="margin-top:8px"><pre id="fCurl"></pre><button type="button" class="btn small" id="fCopy">Copy</button></div></details>
+    <div class="ferr" id="fErr" role="alert"></div>
+    <menu><button type="button" class="btn" id="fCancel">Close</button><button type="submit" class="btn primary" id="fSubmit">Submit</button></menu>
+  </form>
+</dialog>
+
+<div id="toasts" aria-live="assertive"></div>
+
+<noscript><p style="padding:20px">The console needs JavaScript. The REST API works without it: <code>GET /health</code>, <code>GET /raft</code>, <code>POST /jobs</code>.</p></noscript>
+
+<script>
+'use strict';
+
+// ---------------------------------------------------------------- utilities
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const md = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rand = () => Math.random().toString(36).slice(2, 6);
+const sum = xs => xs.reduce((a, b) => a + b, 0);
+const ls = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
+function fmtMs(ms) {
+  if (ms == null || !isFinite(ms)) return '—';
+  ms = Math.max(0, ms);
+  if (ms < 1000) return Math.round(ms) + 'ms';
+  if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + 's';
+  const m = Math.floor(ms / 60000), s = Math.round((ms % 60000) / 1000);
+  return `${m}m ${String(s).padStart(2, '0')}s`;
+}
+const hhmmss = d => d.toTimeString().slice(0, 8);
+const ts = iso => iso ? Date.parse(iso) : NaN;
+async function pool(items, n, fn) {
+  const queue = items.slice();
+  await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => {
+    while (queue.length) await fn(queue.shift());
+  }));
+}
+
+const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
+const isDone = j => !!j && TERMINAL.has(j.status);
+const PALETTE = ['#a08cff', '#3cc8da', '#f27bb8', '#dcc47c', '#6aa8ff', '#c79cff'];
+function colorOf(name) {
+  if (!name) return '#807f77';
+  const m = /(\d+)$/.exec(name);
+  const i = m ? Number(m[1]) - 1 : sum([...name].map(c => c.charCodeAt(0)));
+  return PALETTE[((i % PALETTE.length) + PALETTE.length) % PALETTE.length];
+}
+const short = w => (w || '').replace(/^worker-/, 'w');
+
+// ---------------------------------------------------------------- state
+const S = {
+  cfg: { demo_mode: false, chaos_enabled: false, links: {}, job_types: [] },
+  token: null, subject: '', tokenExp: 0, tokenPromise: null,
+  jobs: new Map(), listIds: [], loadedJobs: false,
+  watch: new Set(), mine: new Set(ls.get('ironwork.mine', [])),
+  events: new Map(),
+  raft: null, workers: [], knownWorkers: new Map(), workerSrc: '', snap: null, stats: null, outbox: null, health: null,
+  filter: ls.get('ironwork.filter', 'all'), selected: null, drawerFinal: false,
+  scenario: null, abort: false, render: null,
+  skew: 0, skewSet: false, hashRate: ls.get('ironwork.hashrate', 4e6),
+  chaosUntil: 0, partitions: {}, toastSeen: new Map(),
+};
+const serverNow = () => Date.now() + S.skew;
+function noteSkew(iso) {
+  const s = ts(iso) - Date.now();
+  if (!isFinite(s)) return;
+  S.skew = S.skewSet ? S.skew * 0.7 + s * 0.3 : s;
+  S.skewSet = true;
+}
+function rememberMine(id) {
+  S.mine.add(id);
+  ls.set('ironwork.mine', [...S.mine].slice(-400));
+}
+
+// ---------------------------------------------------------------- API
+class ApiError extends Error {
+  constructor(msg, status, retryAfter) { super(msg); this.status = status; this.retryAfter = retryAfter; }
+}
+async function api(method, path, body, opts = {}) {
+  const auth = opts.auth !== false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const headers = { Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (auth) {
+      const t = await ensureToken(attempt > 0);
+      if (t) headers.Authorization = 'Bearer ' + t;
+    }
+    let res;
+    try {
+      res = await fetch(path, { method, headers, cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch (e) {
+      throw new ApiError('the gateway is unreachable (' + e.message + ')', 0, 0);
+    }
+    const text = await res.text();
+    let data;
+    try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text.trim() || res.statusText }; }
+    if (res.status === 401 && auth && S.cfg.demo_mode && attempt === 0) { S.token = null; continue; }
+    if (res.status === 401 && auth && !S.cfg.demo_mode) { S.token = null; renderIdent(); }
+    if (!res.ok && !(opts.ok || []).includes(res.status)) {
+      throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, Number(res.headers.get('Retry-After')) || 0);
+    }
+    return data;
+  }
+}
+function decodeJWT(tok) {
+  try {
+    const p = tok.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(p + '==='.slice((p.length + 3) % 4)));
+  } catch { return null; }
+}
+function setToken(tok, subject, exp) {
+  S.token = tok; S.subject = subject; S.tokenExp = exp;
+  ls.set('ironwork.token', { token: tok, subject, exp });
+  renderIdent();
+}
+async function ensureToken(force) {
+  if (!force && S.token && S.tokenExp - Date.now() > 60000) return S.token;
+  if (!S.cfg.demo_mode) return S.token && S.tokenExp > Date.now() ? S.token : null;
+  if (!S.tokenPromise) {
+    S.tokenPromise = (async () => {
+      const res = await fetch('/demo/token', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new ApiError(data.error || 'could not get a visitor token', res.status, Number(res.headers.get('Retry-After')) || 0);
+      setToken(data.token, data.subject, ts(data.expires_at));
+      return data.token;
+    })().finally(() => { S.tokenPromise = null; });
+  }
+  return S.tokenPromise;
+}
+// readHash takes #token=<jwt> (from `make console`) and #job=<id> (a link
+// to one job's timeline) off the URL, so the token never lingers in history.
+function readHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const token = p.get('token'), job = p.get('job');
+  if (token || job) history.replaceState(null, '', location.pathname + location.search);
+  return { token, job: job && /^[0-9a-f-]{36}$/.test(job) ? job : null };
+}
+function loadStoredToken(fromHash) {
+  if (fromHash) {
+    const claims = decodeJWT(fromHash);
+    if (claims) { setToken(fromHash, claims.sub || '', (claims.exp || 0) * 1000); return; }
+  }
+  const t = ls.get('ironwork.token', null);
+  if (t && t.token && t.exp > Date.now() + 60000) { S.token = t.token; S.subject = t.subject; S.tokenExp = t.exp; }
+}
+
+function toast(msg, kind = '') {
+  const last = S.toastSeen.get(msg);
+  if (last && Date.now() - last < 15000) return;
+  S.toastSeen.set(msg, Date.now());
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = msg;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), 6000);
+}
+
+// ---------------------------------------------------------------- narrator
+function say(msg, kind = 'info', opts = {}) {
+  $('#logEmpty')?.remove();
+  const log = $('#log');
+  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const li = document.createElement('li');
+  li.className = 'n-' + kind;
+  const src = opts.src ? `<span class="src">[${esc(opts.src)}]</span>` : '';
+  const link = opts.job ? ` <a data-job="${esc(opts.job)}">open job →</a>` : '';
+  li.innerHTML = `<time>${hhmmss(new Date())}</time><span class="m">${src}${md(msg)}${link}</span>`;
+  log.append(li);
+  while (log.children.length > 200) log.firstElementChild.remove();
+  if (stick || kind === 'head') log.scrollTop = log.scrollHeight;
+}
+
+// ---------------------------------------------------------------- jobs
+function mergeJob(j) {
+  const prev = S.jobs.get(j.id);
+  if (prev && prev.result && !j.result && prev.status === j.status) j.result = prev.result;
+  S.jobs.set(j.id, j);
+  if (j.type === 'hash' && j.result && j.result.hashes_per_sec > 0 && j.result.elapsed_ms >= 50) {
+    S.hashRate = S.hashRate * 0.5 + j.result.hashes_per_sec * 0.5;
+    ls.set('ironwork.hashrate', S.hashRate);
+  }
+  return j;
+}
+function prune() {
+  if (S.jobs.size < 900) return;
+  const keep = new Set([...S.listIds, ...S.watch, S.selected]);
+  if (S.render) S.render.tiles.forEach(t => keep.add(t.id));
+  for (const id of S.jobs.keys()) if (!keep.has(id)) S.jobs.delete(id);
+}
+// difficultyFor picks a proof-of-work difficulty that takes about `seconds`
+// on this cluster's measured hash rate.
+function difficultyFor(seconds) {
+  return Math.max(16, Math.min(28, Math.round(Math.log2(S.hashRate * seconds))));
+}
+const hashEstimate = d => fmtMs(2 ** d / S.hashRate * 1000);
+
+async function submit(spec) {
+  for (let i = 0; ; i++) {
+    try {
+      const j = await api('POST', '/jobs', spec);
+      noteSkew(j.created_at);
+      mergeJob(j);
+      rememberMine(j.id);
+      S.watch.add(j.id);
+      return j;
+    } catch (e) {
+      if (e.status === 429 && i < 60 && !S.abort) {
+        if (i === 0) say('This shared demo paces each visitor\'s submissions, so the rest are waiting for budget.', 'tip');
+        await sleep(Math.max(700, e.retryAfter * 1000));
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+// calibrate reads one finished proof-of-work result to learn this cluster's
+// hash rate, so later scenarios pick difficulties that take the intended time.
+async function calibrate(ids) {
+  const id = ids.find(i => { const j = S.jobs.get(i); return j && j.status === 'succeeded' && j.type === 'hash'; });
+  if (id) await api('GET', '/jobs/' + id).then(mergeJob).catch(() => {});
+}
+// ensureCalibrated measures the hash rate with one short job when this
+// browser has no recent measurement, so the first scenario's difficulty fits.
+async function ensureCalibrated() {
+  const cal = ls.get('ironwork.calibrated', 0);
+  if (Date.now() - cal < 6 * 3600e3) return;
+  const j = await submit({ name: `calibrate-hash-rate-${rand()}`, payload: { type: 'hash', data: `cal-${rand()}`, difficulty: 23 }, priority: 9, timeout_ms: 60000 });
+  await waitFor(() => isDone(S.jobs.get(j.id)), 60000, 'the calibration job');
+  await api('GET', '/jobs/' + j.id).then(mergeJob).catch(() => {});
+  ls.set('ironwork.calibrated', Date.now());
+}
+async function cancelJobs(ids) {
+  const left = ids.filter(id => !isDone(S.jobs.get(id)));
+  if (!left.length) return;
+  say(`Cancelling the ${left.length} leftover job(s) so the shared cluster is free for the next visitor.`, 'tip');
+  await pool(left, 3, id => api('POST', `/jobs/${id}/cancel`).catch(() => {}));
+}
+
+// ---------------------------------------------------------------- pollers
+function every(ms, fn) {
+  const tick = async () => {
+    try { await fn(); } catch (e) { /* each poller reports its own errors */ }
+    setTimeout(tick, document.hidden ? Math.max(ms, 5000) : ms);
+  };
+  tick();
+}
+
+async function pollJobs() {
+  if (!S.cfg.demo_mode && !S.token) { renderJobs(); return; }
+  let data;
+  try { data = await api('GET', '/jobs?limit=100'); }
+  catch (e) { if (e.status !== 401) toast('Jobs: ' + e.message, 'err'); renderJobs(e); return; }
+  S.loadedJobs = true;
+  const seen = new Set();
+  S.listIds = data.jobs.map(j => { seen.add(j.id); mergeJob(j); return j.id; });
+  // Watched jobs that fell off the first page: fetch a few individually.
+  const missing = [...S.watch].filter(id => !seen.has(id) && !isDone(S.jobs.get(id))).slice(0, 4);
+  await Promise.all(missing.map(id => api('GET', '/jobs/' + id).then(mergeJob).catch(e => { if (e.status === 404) S.watch.delete(id); })));
+  for (const id of S.watch) if (isDone(S.jobs.get(id)) && id !== S.selected && !S.scenario) S.watch.delete(id);
+  prune();
+  renderJobs();
+  renderStage();
+}
+
+async function pollRaft() {
+  try { S.raft = await api('GET', '/raft', undefined, { auth: false }); }
+  catch (e) { S.raft = null; renderCluster(); return; }
+  // Every scheduler keeps its own heartbeat registry. A just-restarted one
+  // knows only the workers that have heartbeated since, and the leader
+  // forgets a worker once it has reclaimed its jobs, so read the most
+  // complete view (sticking with the last source when it ties) and keep
+  // every worker ever seen: one missing from the view is presumed dead.
+  const nodes = S.raft.nodes || [];
+  const reach = nodes.filter(n => n.reachable);
+  const count = n => (n.workers || []).length;
+  const most = Math.max(0, ...reach.map(count));
+  const src = reach.find(n => n.name === S.workerSrc && count(n) === most)
+    || reach.find(n => n.name === S.raft.leader && count(n) === most)
+    || reach.find(n => count(n) === most);
+  S.workerSrc = src ? src.name : '';
+  const list = (src ? src.workers : []).map(w => ({ ...w }));
+  for (const [name, capacity] of S.knownWorkers) {
+    if (!list.some(w => w.instance === name)) list.push({ instance: name, alive: false, capacity, inflight: 0, seconds_since_heartbeat: null });
+  }
+  list.forEach(w => S.knownWorkers.set(w.instance, w.capacity));
+  S.workers = list.sort((a, b) => a.instance.localeCompare(b.instance, undefined, { numeric: true }));
+  narrateCluster();
+  renderCluster();
+  renderStage();
+}
+
+async function pollStats() {
+  const [st, ob] = await Promise.all([
+    api('GET', '/stats', undefined, { auth: false }).catch(() => null),
+    api('GET', '/outbox', undefined, { auth: false }).catch(() => null),
+  ]);
+  S.stats = st; S.outbox = ob;
+  renderKpis();
+}
+
+async function pollHealth() {
+  try { S.health = await api('GET', '/health', undefined, { auth: false, ok: [502, 503] }); }
+  catch (e) { S.health = { status: 'UNREACHABLE', error: e.message }; }
+  renderHealth();
+}
+
+async function pollDrawer() {
+  const id = S.selected;
+  if (!id || S.drawerFinal) return;
+  const [j, ev] = await Promise.all([
+    api('GET', '/jobs/' + id).catch(e => { if (e.status === 404) closeDrawer(); return null; }),
+    api('GET', `/jobs/${id}/events`).catch(() => null),
+  ]);
+  if (S.selected !== id) return;
+  if (j) mergeJob(j);
+  if (ev) S.events.set(id, ev.events);
+  // One last fetch after the job ends picks up the final events and result.
+  if (j && isDone(j) && ev && ev.events.some(e => TERMINAL.has(e.kind))) S.drawerFinal = true;
+  renderDrawer();
+}
+
+// Cluster narration: leader changes and nodes going down or coming back,
+// whoever caused them (another visitor, or a real failure).
+function narrateCluster() {
+  const r = S.raft;
+  const snap = {
+    leader: r.leader || '',
+    nodes: new Map((r.nodes || []).map(n => [n.name, n.reachable])),
+    workers: new Map(S.workers.map(w => [w.instance, w.alive])),
+  };
+  const prev = S.snap;
+  S.snap = snap;
+  if (!prev) return;
+  const term = name => (r.nodes || []).find(n => n.name === name)?.term;
+  if (prev.leader !== snap.leader) {
+    if (!snap.leader) say(`No majority leader: ${prev.leader} stopped leading and an election is under way.`, 'cluster');
+    else say(`${snap.leader} is the Raft leader${prev.leader ? ` (was ${prev.leader})` : ''}, term ${term(snap.leader)}.`, 'cluster');
+  }
+  for (const [name, up] of snap.nodes) {
+    const was = prev.nodes.get(name);
+    if (was === true && !up) say(`${name} stopped answering.`, 'cluster');
+    if (was === false && up) say(`${name} is back and answering.`, 'cluster');
+  }
+  for (const [name, alive] of snap.workers) {
+    const was = prev.workers.get(name);
+    if (was === true && !alive) say(`${name} missed its heartbeats for 8s, so the leader presumes it dead.`, 'cluster');
+    if (was === false && alive) say(`${name} is heartbeating again and back in the pool.`, 'cluster');
+    if (was === undefined && prev.workers.size) say(`${name} joined the worker pool.`, 'cluster');
+  }
+}
+
+// ---------------------------------------------------------------- rendering
+function renderIdent() {
+  const el = $('#ident');
+  if (S.token) {
+    const left = S.tokenExp - Date.now();
+    el.innerHTML = `<span class="who" title="Bearer token for the job API: expires ${esc(new Date(S.tokenExp).toLocaleTimeString())}">${esc(S.subject || 'token')}</span>` +
+      (S.cfg.demo_mode ? '' : '<button class="linkbtn" id="forget">forget</button>');
+    el.title = left > 0 ? `token valid for another ${fmtMs(left)}` : '';
+    $('#forget')?.addEventListener('click', () => { S.token = null; ls.set('ironwork.token', null); renderIdent(); renderJobs(); });
+  } else el.innerHTML = '';
+  $('#tokenBar').hidden = S.cfg.demo_mode || !!S.token;
+}
+
+function renderLinks() {
+  const labels = { grafana: 'Grafana', jaeger: 'Traces', prometheus: 'Prometheus', source: 'Source', github: 'Source' };
+  const ext = Object.entries(S.cfg.links || {})
+    .filter(([, url]) => /^(https?:\/\/|\/)/.test(url))
+    .map(([k, url]) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(labels[k] || k)} ↗</a>`).join('');
+  $('#links').innerHTML = `<a href="/panel">Instrument panel</a><a href="/crdt">CRDT</a>${ext}`;
+}
+
+function renderKpis() {
+  const s = S.stats, o = S.outbox;
+  if (!s) { $('#kpis').innerHTML = ''; return; }
+  const k = (v, label, cls = '') => `<div class="kpi ${cls}"><b>${v}</b><span>${label}</span></div>`;
+  $('#kpis').innerHTML =
+    k(s.running + s.scheduled, 'running') +
+    k(s.pending, 'queued') +
+    k(s.finished_last_minute, 'done / min') +
+    k(s.mean_run_ms ? fmtMs(s.mean_run_ms) : '—', 'mean run') +
+    k(s.failed, 'failed', s.failed ? 'failed' : '');
+  const q = [];
+  q.push(['queued in outbox', o ? `${o.pending}${o.pending ? ` · oldest ${o.oldest_pending_seconds.toFixed(1)}s` : ''}` : '—']);
+  q.push(['dispatched', o ? o.dispatched : '—']);
+  q.push(['running', s.running + s.scheduled]);
+  q.push(['succeeded', s.succeeded]);
+  q.push(['failed', s.failed]);
+  q.push(['cancelled', s.cancelled]);
+  q.push(['finished last min', s.finished_last_minute]);
+  q.push(['mean run (last min)', s.mean_run_ms ? fmtMs(s.mean_run_ms) : '—']);
+  $('#queue').innerHTML = `<dl class="kv">${q.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>`;
+}
+
+function renderHealth() {
+  const h = S.health, pill = $('#health');
+  if (!h) return;
+  const ok = h.status === 'SERVING';
+  pill.className = 'pill ' + (ok ? 'ok' : 'bad');
+  pill.textContent = ok ? '● cluster healthy' : h.status === 'UNREACHABLE' ? '● observer unreachable' : '● degraded';
+  $('#healthList').innerHTML = (h.components || []).map(c => {
+    const good = c.status === 'SERVING';
+    return `<div title="${esc(c.name)}: ${esc(c.status)}${c.message ? ' · ' + esc(c.message) : ''}"><span class="dot" style="background:${good ? 'var(--good)' : 'var(--crit)'}"></span>${esc(c.name)}${good ? '' : ' <span class="dim">down</span>'}</div>`;
+  }).join('') || `<div class="dim">${esc(h.error || 'no components reported')}</div>`;
+}
+
+function chaosButton(action, target, label) {
+  if (!S.cfg.chaos_enabled) return '';
+  const cool = S.chaosUntil > Date.now();
+  const title = action === 'crash' ? `Kill ${target} with no graceful shutdown` : `Cut ${target} off from the control plane for 20s`;
+  return `<button class="btn small danger" data-chaos="${action}" data-target="${esc(target)}" title="${esc(title)}"${cool ? ' disabled' : ''}>${label}</button>`;
+}
+
+// keyedRows updates a list in place, row by row and slot by slot, so the
+// once-a-second refresh never replaces a button under the pointer or focus.
+function keyedRows(container, items, keyOf, parts, empty) {
+  if (!items.length) { container.innerHTML = `<p class="dim">${empty}</p>`; return; }
+  const byKey = new Map();
+  for (const el of [...container.children]) { if (el.dataset.key) byKey.set(el.dataset.key, el); else el.remove(); }
+  const order = items.map(it => {
+    const k = keyOf(it);
+    let el = byKey.get(k);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'node'; el.dataset.key = k;
+      el.innerHTML = '<div class="row"><span class="lead row"></span><span class="spacer"></span><span class="acts"></span></div><div class="sub"></div>';
+    }
+    byKey.delete(k);
+    const p = parts(it);
+    setHTML(el.querySelector('.lead'), p.lead);
+    setHTML(el.querySelector('.acts'), p.acts);
+    setHTML(el.querySelector('.sub'), p.sub);
+    return el;
+  });
+  byKey.forEach(el => el.remove());
+  if (order.some((el, i) => container.children[i] !== el)) container.replaceChildren(...order);
+}
+
+function renderCluster() {
+  const r = S.raft;
+  if (!r) {
+    $('#raft').innerHTML = '<p class="dim">No answer from the gateway.</p>';
+    $('#workers').innerHTML = '';
+    return;
+  }
+  keyedRows($('#raft'), r.nodes || [], n => n.name, n => {
+    const leader = n.reachable && n.state === 'Leader';
+    const color = !n.reachable ? 'var(--crit)' : leader ? 'var(--accent)' : 'var(--good)';
+    const tag = !n.reachable ? '<span class="tag crit">✕ down</span>'
+      : leader ? '<span class="tag leader">★ leader</span>'
+      : `<span class="tag">${esc((n.state || '?').toLowerCase())}</span>`;
+    return {
+      lead: `<span class="dot" style="background:${color}"></span><span class="name">${esc(n.name)}</span>${tag}`,
+      acts: chaosButton('crash', n.name, 'crash'),
+      sub: n.reachable
+        ? `<span title="Raft term">term ${n.term}</span><span title="Last applied log index">applied #${n.applied_index}</span>`
+        : esc((n.error || 'unreachable').slice(0, 60)),
+    };
+  }, 'No schedulers reported.');
+
+  const now = Date.now();
+  keyedRows($('#workers'), S.workers, w => w.instance, w => {
+    const part = S.partitions[w.instance] > now ? Math.ceil((S.partitions[w.instance] - now) / 1000) : 0;
+    const tag = part ? `<span class="tag warn">partitioned ${part}s</span>`
+      : w.alive ? '<span class="tag good">live</span>' : '<span class="tag crit">presumed dead</span>';
+    const slots = Array.from({ length: w.capacity || 0 }, (_, i) => `<i class="${i < w.inflight ? 'on' : ''}"></i>`).join('');
+    const hb = w.seconds_since_heartbeat;
+    const hbText = hb == null ? 'no recent heartbeat' : `hb ${hb.toFixed(1)}s ago`;
+    return {
+      lead: `<span class="sw" style="background:${colorOf(w.instance)}"></span><span class="name">${esc(w.instance)}</span>${tag}`,
+      acts: w.alive ? chaosButton('crash', w.instance, 'crash') + chaosButton('partition', w.instance, 'partition') : '',
+      sub: `<span class="slots" style="color:${colorOf(w.instance)}" title="${w.inflight} of ${w.capacity} slots busy (from its last heartbeat)">${slots}</span><span>${w.inflight}/${w.capacity} busy</span><span style="${hb == null || hb > 3 ? 'color:var(--warn)' : ''}">${hbText}</span>`,
+    };
+  }, 'No workers have heartbeated yet.');
+
+  const cd = $('#cooldown');
+  if (S.cfg.chaos_enabled && S.chaosUntil > now) {
+    cd.hidden = false;
+    cd.textContent = `cooldown: next fault allowed in ${Math.ceil((S.chaosUntil - now) / 1000)}s`;
+  } else cd.hidden = true;
+}
+
+function statusCell(j) { return `<span class="st st-${esc(j.status)}">${esc(j.status)}</span>`; }
+function workerChip(w) { return w ? `<span class="wchip"><span class="sw" style="background:${colorOf(w)}"></span>${esc(w)}</span>` : '<span class="dim">—</span>'; }
+function progressCell(j) {
+  const now = serverNow();
+  if (j.status === 'running') {
+    const pct = Math.round((j.progress || 0) * 100);
+    return `<span class="prog"><span class="bar"><i style="width:${pct}%;background:${colorOf(j.assigned_worker)}"></i></span>${pct}%</span>`;
+  }
+  if (j.status === 'pending' || j.status === 'scheduled') return `<span class="dim mono">waiting ${fmtMs(now - ts(j.created_at))}</span>`;
+  if (j.started_at && j.finished_at) return `<span class="mono">ran ${fmtMs(ts(j.finished_at) - ts(j.started_at))}</span>`;
+  return '<span class="dim">—</span>';
+}
+
+function renderJobs(err) {
+  const tbody = $('#jobRows');
+  document.querySelectorAll('#filters button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.f === S.filter)));
+  if (!S.cfg.demo_mode && !S.token) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">The job API needs a token: paste one in the bar at the top.</td></tr>';
+    return;
+  }
+  if (err && !S.loadedJobs) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty">${esc(err.message)}</td></tr>`;
+    return;
+  }
+  let ids = S.listIds;
+  if (S.filter === 'mine') ids = ids.filter(id => S.mine.has(id));
+  else if (S.filter === 'active') ids = ids.filter(id => !isDone(S.jobs.get(id)));
+  else if (S.filter === 'failed') ids = ids.filter(id => S.jobs.get(id)?.status === 'failed');
+  if (!ids.length) {
+    const msg = { all: 'No jobs yet. Run a scenario or submit one.', mine: 'Nothing submitted from this browser among the latest 100 jobs.', active: 'Nothing queued or running.', failed: 'No failed jobs among the latest 100.' }[S.filter];
+    tbody.innerHTML = `<tr><td colspan="7" class="empty">${msg}</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = ids.map(id => {
+    const j = S.jobs.get(id);
+    const tries = j.attempts > 1 ? `<b style="color:var(--warn)">${j.attempts}</b>` : j.attempts;
+    return `<tr data-id="${esc(id)}" class="${id === S.selected ? 'sel' : ''}">` +
+      `<td>${statusCell(j)}</td>` +
+      `<td class="jname" title="${esc(j.name)}">${esc(j.name)}${S.mine.has(id) ? ' <span class="dim" title="submitted from this browser">•</span>' : ''}<div class="jid">${esc(id.slice(0, 8))}</div></td>` +
+      `<td class="mono">${esc(j.type)}</td><td class="num mono">${j.priority}</td>` +
+      `<td>${workerChip(j.assigned_worker)}</td><td class="num mono">${tries}/${j.max_attempts}</td><td>${progressCell(j)}</td></tr>`;
+  }).join('');
+}
+
+// ---------------------------------------------------------------- drawer
+function openJob(id) {
+  if (!id) return;
+  S.selected = id; S.drawerFinal = false; S.watch.add(id);
+  const d = $('#drawer');
+  d.classList.add('open'); d.setAttribute('aria-hidden', 'false');
+  renderDrawer(true);
+  renderJobs();
+  pollDrawer();
+}
+function closeDrawer() {
+  S.selected = null;
+  const d = $('#drawer');
+  d.classList.remove('open'); d.setAttribute('aria-hidden', 'true');
+  renderJobs();
+}
+function setHTML(el, html) { if (el._html !== html) { el.innerHTML = html; el._html = html; } }
+
+function renderDrawer(reset) {
+  const id = S.selected;
+  if (!id) return;
+  const j = S.jobs.get(id);
+  if (reset) ['#dMeta', '#dActions', '#dResult', '#dTimeline', '#dPayload'].forEach(s => setHTML($(s), ''));
+  $('#dTitle').textContent = j ? j.name : 'Loading…';
+  $('#dId').textContent = id;
+  if (!j) return;
+  const dur = j.started_at ? fmtMs((j.finished_at ? ts(j.finished_at) : serverNow()) - ts(j.started_at)) : '—';
+  const cell = (k, v) => `<div><span class="lbl">${k}</span><b>${v}</b></div>`;
+  const pct = Math.round((j.progress || 0) * 100);
+  setHTML($('#dMeta'),
+    `<div class="meta">${cell('status', statusCell(j))}${cell('type', esc(j.type))}${cell('priority', j.priority)}` +
+    `${cell('attempt', `${j.attempts} of ${j.max_attempts}`)}${cell('worker', j.assigned_worker ? workerChip(j.assigned_worker) : '—')}${cell('timeout', fmtMs(j.timeout_ms))}` +
+    `${cell('created', new Date(ts(j.created_at)).toLocaleTimeString())}${cell(j.finished_at ? 'ran for' : 'running for', dur)}${cell('progress', pct + '%')}</div>` +
+    (j.status === 'running' ? `<div class="bar" style="margin-top:10px"><i style="width:${pct}%;background:${colorOf(j.assigned_worker)}"></i></div>` : '') +
+    (j.error ? `<div class="err-box" style="margin-top:10px">${esc(j.error)}</div>` : ''));
+  const share = `${location.origin}/#job=${id}`;
+  setHTML($('#dActions'), (isDone(j) ? '' : `<button class="btn danger" id="dCancel">Cancel job</button> `) +
+    `<button class="btn small" data-copy="${esc(share)}" title="Copy a link that opens this job's timeline">Copy link</button>` +
+    (isDone(j) ? '' : ` <span class="dim" style="font-size:12.5px">Cancelling records it with the leader, which then interrupts the worker.</span>`));
+  setHTML($('#dResult'), j.status === 'succeeded' ? `<h4>Result</h4>${renderResult(j)}` : '');
+  const ev = S.events.get(id);
+  setHTML($('#dTimeline'), ev ? `<h4>Timeline</h4>${renderTimeline(ev)}` : '<h4>Timeline</h4><p class="dim">Loading…</p>');
+  setHTML($('#dPayload'), j.payload ? `<h4>Payload</h4><pre>${esc(JSON.stringify(j.payload, null, 2))}</pre>` : '');
+}
+
+function renderTimeline(events) {
+  if (!events.length) return '<p class="dim">No events yet.</p>';
+  const t0 = ts(events[0].at);
+  return `<ol class="timeline">${events.map(e => {
+    const dt = (ts(e.at) - t0) / 1000;
+    return `<li><span class="t">+${dt.toFixed(dt < 10 ? 3 : 1)}s</span><span class="h"><span class="k k-${esc(e.kind)}">${esc(e.kind)}</span>` +
+      `${e.attempt ? `<span class="s">attempt ${e.attempt}</span>` : ''}<span class="s">· ${esc(e.source)}</span></span><span class="msg">${esc(e.message)}</span></li>`;
+  }).join('')}</ol>`;
+}
+
+function shellQuote(s) { return "'" + String(s).replace(/'/g, `'\\''`) + "'"; }
+function renderResult(j) {
+  const r = j.result;
+  if (!r) return '<p class="dim">Loading result…</p>';
+  const kv = pairs => `<dl class="kv">${pairs.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('')}</dl>`;
+  switch (j.type) {
+    case 'mandelbrot': {
+      const img = typeof r.png === 'string' && r.png.startsWith('data:image/png;base64,')
+        ? `<img class="resimg" src="${r.png}" alt="Mandelbrot tile rendered by ${esc(j.assigned_worker)}" width="${r.width}" height="${r.height}">` : '';
+      return img + kv([['size', `${r.width}×${r.height} px, ${r.samples}×${r.samples} samples`], ['max iterations', r.max_iter], ['mean iterations', r.mean_iterations], ['pixels in the set', r.in_set_pixels], ['render time', fmtMs(r.elapsed_ms)]]);
+    }
+    case 'hash': {
+      const cmd = `printf %s ${shellQuote(r.data + ':' + r.nonce)} | sha256sum`;
+      return kv([['nonce', r.nonce], ['sha-256', r.hash], ['difficulty', `${r.difficulty} leading zero bits`], ['hashes tried', Number(r.iterations).toLocaleString()], ['rate', `${(r.hashes_per_sec / 1e6).toFixed(2)} MH/s`], ['time', fmtMs(r.elapsed_ms)]]) +
+        `<p class="dim" style="font-size:12.5px;margin:10px 0 6px">Check it yourself: the digest starts with ${r.difficulty} zero bits.</p><div class="copyrow"><pre>${esc(cmd)}</pre><button class="btn small" data-copy="${esc(cmd)}">Copy</button></div>`;
+    }
+    case 'primes':
+      return kv([['primes ≤ ' + Number(r.limit).toLocaleString(), Number(r.count).toLocaleString()], ['largest', Number(r.largest).toLocaleString()], ['time', fmtMs(r.elapsed_ms)]]);
+    case 'wordcount':
+      return kv([['lines', r.lines], ['words', r.words], ['characters', r.chars], ['unique words', r.unique], ['time', fmtMs(r.elapsed_ms)]]) +
+        (r.top && r.top.length ? `<p class="dim" style="font-size:12.5px;margin:10px 0 4px">Most frequent</p>${kv(r.top.map(w => [w.word, w.count]))}` : '');
+    case 'http_fetch':
+      return kv([['url', r.url], ['status', r.status], ['content type', r.content_type || '—'], ['bytes', Number(r.bytes).toLocaleString() + (r.truncated ? ' (truncated)' : '')], ['sha-256', r.sha256], ['time', fmtMs(r.elapsed_ms)]]);
+    default:
+      return `<pre>${esc(JSON.stringify(r, null, 2))}</pre>`;
+  }
+}
+
+// ---------------------------------------------------------------- render stage
+const VIEWS = {
+  seahorse: { name: 'Seahorse Valley', cx: -0.7453, cy: 0.1127, w: 0.0065, max_iter: 3000, samples: 4 },
+  spiral: { name: 'Double spiral', cx: -0.74364, cy: 0.13182, w: 0.0022, max_iter: 6000, samples: 3 },
+  whole: { name: 'The whole set', cx: -0.75, cy: 0, w: 3.0, max_iter: 1000, samples: 3 },
+};
+const GRID = 6, TILE = 128, STAGE = GRID * TILE;
+const base = $('#stageBase').getContext('2d');
+const over = $('#stageOverlay').getContext('2d');
+const hatch = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 12;
+  const g = c.getContext('2d');
+  g.fillStyle = '#101215'; g.fillRect(0, 0, 12, 12);
+  g.strokeStyle = 'rgba(255,255,255,.05)'; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(-2, 14); g.lineTo(14, -2); g.stroke();
+  return over.createPattern(c, 'repeat');
+})();
+
+function startRender(view) {
+  const tiles = [];
+  for (let r = 0; r < GRID; r++) {
+    for (let c = 0; c < GRID; c++) {
+      const x0 = view.cx - view.w / 2 + view.w * c / GRID, x1 = view.cx - view.w / 2 + view.w * (c + 1) / GRID;
+      const y1 = view.cy + view.w / 2 - view.w * r / GRID, y0 = view.cy + view.w / 2 - view.w * (r + 1) / GRID;
+      tiles.push({ r, c, id: null, drawn: false, fetching: false, payload: { type: 'mandelbrot', x_min: x0, x_max: x1, y_min: y0, y_max: y1, width: TILE, height: TILE, max_iter: view.max_iter, samples: view.samples } });
+    }
+  }
+  S.render = { view, tiles, summary: '', t0: serverNow() };
+  base.fillStyle = '#0a0b0d'; base.fillRect(0, 0, STAGE, STAGE);
+  $('#stageEmpty').hidden = true;
+  renderStage();
+  return S.render;
+}
+
+function fetchTile(t) {
+  if (t.fetching || t.drawn) return;
+  t.fetching = true;
+  const run = S.render;
+  api('GET', '/jobs/' + t.id).then(j => {
+    mergeJob(j);
+    const png = j.result && j.result.png;
+    if (S.render !== run || typeof png !== 'string' || !png.startsWith('data:image/png;base64,')) { t.fetching = false; return; }
+    const img = new Image();
+    img.onload = () => {
+      t.fetching = false;
+      if (S.render !== run) return;
+      base.drawImage(img, t.c * TILE, t.r * TILE, TILE, TILE);
+      t.drawn = true;
+      renderStage();
+    };
+    img.src = png;
+    img.onerror = () => { t.fetching = false; };
+  }).catch(() => { setTimeout(() => { t.fetching = false; }, 1500); });
+}
+
+function renderStage() {
+  const run = S.render;
+  over.clearRect(0, 0, STAGE, STAGE);
+  if (!run) { $('#stageSide').innerHTML = stageIntro(); return; }
+  const outlines = $('#showWorkers').checked;
+  const counts = {}, running = {};
+  let done = 0, active = 0, queued = 0, bad = 0;
+  let fetching = run.tiles.filter(t => t.fetching).length;
+  over.lineJoin = 'round';
+  for (const t of run.tiles) {
+    const j = t.id && S.jobs.get(t.id);
+    const x = t.c * TILE, y = t.r * TILE;
+    const st = j ? j.status : 'submitting';
+    const color = j ? colorOf(j.assigned_worker) : '#807f77';
+    if (st === 'succeeded') {
+      done++;
+      counts[j.assigned_worker] = (counts[j.assigned_worker] || 0) + 1;
+      if (!t.drawn && !t.fetching && fetching < 4) { fetching++; fetchTile(t); }
+      if (!t.drawn) { over.fillStyle = hatch; over.fillRect(x, y, TILE, TILE); }
+      if (outlines) {
+        over.strokeStyle = color; over.lineWidth = 2; over.strokeRect(x + 1, y + 1, TILE - 2, TILE - 2);
+        tileLabel(x, y, short(j.assigned_worker) + (j.attempts > 1 ? ` · try ${j.attempts}` : ''), color);
+      }
+    } else if (st === 'running' || st === 'scheduled') {
+      active++;
+      running[j.assigned_worker] = (running[j.assigned_worker] || 0) + 1;
+      if (!t.drawn) { over.fillStyle = hatch; over.fillRect(x, y, TILE, TILE); }
+      over.globalAlpha = .22; over.fillStyle = color; over.fillRect(x, y, TILE, TILE); over.globalAlpha = 1;
+      over.strokeStyle = color; over.lineWidth = 4; over.strokeRect(x + 2, y + 2, TILE - 4, TILE - 4);
+      over.fillStyle = color; over.fillRect(x + 6, y + TILE - 12, (TILE - 12) * (j.progress || 0), 5);
+      tileLabel(x, y, short(j.assigned_worker) + (j.attempts > 1 ? ` · try ${j.attempts}` : ''), color);
+    } else if (st === 'failed' || st === 'cancelled') {
+      bad++;
+      over.fillStyle = 'rgba(240,93,93,.25)'; over.fillRect(x, y, TILE, TILE);
+      over.strokeStyle = '#f05d5d'; over.lineWidth = 2;
+      over.beginPath(); over.moveTo(x + 40, y + 40); over.lineTo(x + TILE - 40, y + TILE - 40); over.moveTo(x + TILE - 40, y + 40); over.lineTo(x + 40, y + TILE - 40); over.stroke();
+    } else {
+      queued++;
+      over.fillStyle = hatch; over.fillRect(x, y, TILE, TILE);
+      over.strokeStyle = 'rgba(255,255,255,.06)'; over.lineWidth = 1; over.strokeRect(x + .5, y + .5, TILE - 1, TILE - 1);
+    }
+  }
+  const total = run.tiles.length;
+  const workers = [...new Set([...Object.keys(counts), ...Object.keys(running), ...S.workers.map(w => w.instance)])].filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const elapsed = (run.finishedAt || serverNow()) - run.t0;
+  $('#stageSide').innerHTML =
+    `<div><div class="big">${done}<span class="dim" style="font-size:14px">/${total}</span></div>tiles rendered${bad ? ` · <span style="color:var(--crit)">${bad} failed</span>` : ''}</div>` +
+    `<div class="bar"><i style="width:${done / total * 100}%"></i></div>` +
+    `<div class="mono" style="font-size:12px">${active} rendering · ${queued} waiting<br>${run.finishedAt ? 'finished in' : 'elapsed'} ${fmtMs(elapsed)}</div>` +
+    `<div class="legend">${workers.map(w => `<div><span class="sw" style="background:${colorOf(w)}"></span>${esc(w)}<span class="dim">${counts[w] || 0} done${running[w] ? ` · ${running[w]} now` : ''}</span></div>`).join('')}</div>` +
+    `<div class="dim">${esc(run.view.name)}: ${run.view.max_iter} iterations, ${run.view.samples}×${run.view.samples} supersampling. Click a tile to open its job.</div>` +
+    (run.summary ? `<div>${md(run.summary)}</div>` : '');
+}
+function stageIntro() {
+  return '<div class="dim">Tiles cost very different amounts: points inside the set iterate to the limit, points outside escape at once. Busy workers take fewer tiles, so the load balances itself.</div>' +
+    '<div class="dim">Try crashing a worker halfway through. Its tiles go back on the queue and the image still comes out seamless.</div>';
+}
+function tileLabel(x, y, text, color) {
+  over.font = '600 15px ui-monospace, Menlo, monospace';
+  const w = over.measureText(text).width + 12;
+  over.fillStyle = 'rgba(10,11,13,.82)'; over.fillRect(x + 5, y + 5, w, 21);
+  over.fillStyle = color; over.fillText(text, x + 11, y + 21);
+}
+
+// ---------------------------------------------------------------- scenarios
+function needChaos() {
+  if (!S.cfg.chaos_enabled) throw new Error('fault injection is turned off on this cluster');
+}
+function liveWorkers() { return S.workers.filter(w => w.alive); }
+function freeSlots() { return sum(liveWorkers().map(w => w.capacity || 0)) || 4; }
+async function waitFor(pred, timeoutMs, what) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (S.abort) throw new Error('scenario stopped');
+    const v = pred();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`gave up waiting for ${what}`);
+    await sleep(250);
+  }
+}
+async function chaos(action, target, seconds) {
+  const body = { target };
+  if (seconds) body.seconds = seconds;
+  const r = await api('POST', `/chaos/${action}`, body);
+  S.chaosUntil = Date.now() + 10500;
+  if (action === 'partition') S.partitions[r.target] = Date.now() + seconds * 1000;
+  renderCluster();
+  return r;
+}
+function runningOn(ids) {
+  const by = {};
+  for (const id of ids) {
+    const j = S.jobs.get(id);
+    if (j && j.status === 'running' && j.assigned_worker) (by[j.assigned_worker] ||= []).push(id);
+  }
+  return by;
+}
+async function pickBusyWorker(ids, what) {
+  return waitFor(() => {
+    const by = runningOn(ids);
+    const live = new Set(liveWorkers().map(w => w.instance));
+    const best = Object.entries(by).filter(([w]) => live.has(w)).sort((a, b) => b[1].length - a[1].length)[0];
+    return best ? { worker: best[0], victims: best[1] } : null;
+  }, 30000, what);
+}
+// followEvents narrates a job's server-side timeline as it grows.
+function eventNarrator() {
+  const seen = new Set();
+  return async (id, kinds) => {
+    const ev = await api('GET', `/jobs/${id}/events`).then(r => r.events).catch(() => null);
+    if (!ev) return [];
+    S.events.set(id, ev);
+    for (const e of ev) {
+      const key = e.at + e.kind + e.message;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!kinds.includes(e.kind)) continue;
+      const kind = e.kind === 'succeeded' ? 'ok' : (e.kind === 'failed' || e.kind === 'fenced' || e.kind === 'retry' || e.kind === 'reclaimed') ? 'warn' : 'info';
+      say(e.message, kind, { src: e.source });
+    }
+    return ev;
+  };
+}
+
+// followUntilDone narrates a job's timeline live until a terminal event.
+async function followUntilDone(id, kinds, timeoutMs) {
+  const follow = eventNarrator();
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (S.abort) throw new Error('scenario stopped');
+    const ev = await follow(id, kinds);
+    if (ev.some(e => TERMINAL.has(e.kind))) return ev;
+    if (Date.now() > end) throw new Error('gave up waiting for the job to finish');
+    await sleep(700);
+  }
+}
+
+const SCENARIOS = [
+  {
+    id: 'render', title: 'Distributed render', tag: '36 jobs',
+    desc: 'Split a Mandelbrot image into 36 tile jobs and watch the leader spread them over the workers.',
+    async run() {
+      const view = VIEWS[$('#viewSel').value] || VIEWS.seahorse;
+      const run = startRender(view);
+      const tag = rand();
+      say(`Splitting ${view.name} into ${run.tiles.length} tiles of ${TILE}×${TILE}px, one \`mandelbrot\` job each (${view.max_iter} iterations, ${view.samples}×${view.samples} supersampling).`);
+      await pool(run.tiles, 6, async t => {
+        const j = await submit({ name: `render-${tag} r${t.r}c${t.c}`, payload: t.payload, priority: 5, max_attempts: 3, timeout_ms: 120000 });
+        t.id = j.id;
+        renderStage();
+      });
+      say('All 36 jobs are committed. Each insert landed in the same transaction as its outbox row, and the leader\'s relay is placing them on workers with free slots. Each tile is outlined in the color of the worker rendering it.');
+      const ids = run.tiles.map(t => t.id);
+      await waitFor(() => ids.every(id => isDone(S.jobs.get(id))), 300000, 'the render to finish');
+      const js = ids.map(id => S.jobs.get(id));
+      const start = Math.min(...js.map(j => ts(j.created_at)));
+      const end = Math.max(...js.map(j => ts(j.finished_at || j.updated_at)));
+      const cpu = sum(js.map(j => j.started_at && j.finished_at ? ts(j.finished_at) - ts(j.started_at) : 0));
+      const by = {};
+      js.filter(j => j.status === 'succeeded').forEach(j => { by[j.assigned_worker] = (by[j.assigned_worker] || 0) + 1; });
+      const retried = js.filter(j => j.attempts > 1).length;
+      const failed = js.filter(j => j.status !== 'succeeded').length;
+      run.finishedAt = end;
+      const split = Object.entries(by).sort().map(([w, n]) => `${w} ${n}`).join(', ');
+      run.summary = `${fmtMs(cpu)} of worker time in ${fmtMs(end - start)} of wall-clock time: ${(cpu / (end - start)).toFixed(1)}× parallelism.`;
+      say(`Rendered in ${fmtMs(end - start)} using ${fmtMs(cpu)} of worker time, ${(cpu / (end - start)).toFixed(1)}× parallelism. Tiles per worker: ${split}.`, 'ok');
+      if (retried) say(`${retried} tile(s) needed another attempt because their worker died or was cut off mid-tile. They went back on the queue and finished elsewhere, and the image still stitches seamlessly.`, 'ok');
+      if (failed) say(`${failed} tile(s) did not finish.`, 'warn');
+      if (!retried && S.cfg.chaos_enabled) say('Try it again and hit "crash" on a worker while it renders.', 'tip');
+      renderStage();
+    },
+  },
+  {
+    id: 'retry', title: 'Retries with backoff', tag: '~8s',
+    desc: 'A job that fails twice, then succeeds. Each retry waits 1s, then 2s (with jitter) before it can run again.',
+    async run() {
+      const j = await submit({ name: `flaky-ledger-sync-${rand()}`, payload: { type: 'sleep', duration_ms: 1200, fail_attempts: 2 }, max_attempts: 4, timeout_ms: 30000 });
+      openJob(j.id);
+      say('Submitted a job whose first two attempts fail (`fail_attempts: 2`), with a budget of 4 attempts. Its live timeline is open on the right.', 'info', { job: j.id });
+      await followUntilDone(j.id, ['started', 'retry', 'succeeded', 'failed'], 90000);
+      say('The backoff is stored as the outbox row\'s `available_at`, so the queue itself enforces the delay. A pending retry survives worker crashes and leader failovers.', 'ok');
+    },
+  },
+  {
+    id: 'priority', title: 'Priority queue', tag: '~20s',
+    desc: 'Flood the workers with low-priority jobs, then submit one urgent job and watch it skip the line.',
+    async run() {
+      await ensureCalibrated();
+      const slots = freeSlots(), n = Math.min(slots * 2, 16), d = difficultyFor(5), tag = rand();
+      say(`Flooding the cluster with ${n} low-priority (1) proof-of-work jobs at difficulty ${d} (about ${hashEstimate(d)} each). That is twice the ${slots} worker slots, so a queue forms.`);
+      const lows = [];
+      await pool([...Array(n).keys()], 4, async i => {
+        const j = await submit({ name: `batch-reindex-${tag}-${i + 1}`, payload: { type: 'hash', data: `reindex-${tag}-${i}`, difficulty: d }, priority: 1, timeout_ms: 300000 });
+        lows.push(j.id);
+      });
+      await waitFor(() => {
+        const st = lows.map(id => S.jobs.get(id)?.status);
+        return st.includes('running') && st.includes('pending');
+      }, 20000, 'a queue to form').catch(() => {});
+      const waiting = lows.filter(id => S.jobs.get(id)?.status === 'pending').length;
+      say(`${waiting} low-priority jobs are waiting in the outbox. Now submitting one priority-9 job…`);
+      const hi = await submit({ name: `urgent-invoice-${tag}`, payload: { type: 'hash', data: `urgent-${tag}`, difficulty: 16 }, priority: 9, timeout_ms: 60000 });
+      await waitFor(() => isDone(S.jobs.get(hi.id)), 180000, 'the urgent job');
+      const H = S.jobs.get(hi.id), hs = ts(H.started_at);
+      const overtaken = lows.filter(id => { const j = S.jobs.get(id); return !j.started_at ? !isDone(j) || j.status === 'cancelled' : ts(j.started_at) > hs; }).length;
+      say(`The priority-9 job waited ${fmtMs(hs - ts(H.created_at))} and started ahead of ${overtaken} low-priority jobs that were queued before it. The relay claims outbox rows by priority, then by age.`, 'ok', { job: hi.id });
+      await calibrate(lows);
+      await cancelJobs(lows);
+    },
+  },
+  {
+    id: 'crash', title: 'Crash a busy worker', tag: 'fault', fault: true,
+    desc: 'Kill a worker mid-job. When it restarts, it gives its orphaned attempts back to the queue and they finish elsewhere.',
+    async run() {
+      needChaos();
+      if (liveWorkers().length < 2) throw new Error('this needs at least two live workers');
+      await ensureCalibrated();
+      const slots = freeSlots(), d = difficultyFor(12), tag = rand();
+      say(`Giving every worker something to lose: ${slots} proof-of-work jobs at difficulty ${d} (about ${hashEstimate(d)} each).`);
+      const ids = [];
+      await pool([...Array(slots).keys()], 4, async i => {
+        ids.push((await submit({ name: `etl-shard-${tag}-${i + 1}`, payload: { type: 'hash', data: `shard-${tag}-${i}`, difficulty: d }, timeout_ms: 300000 })).id);
+      });
+      const { worker, victims } = await pickBusyWorker(ids, 'the jobs to start');
+      say(`Killing ${worker} while it runs ${victims.length} of these attempts. No graceful shutdown: \`os.Exit\` mid-flight.`, 'warn');
+      const r = await chaos('crash', worker);
+      say(r.message);
+      await waitFor(() => victims.every(id => { const j = S.jobs.get(id); return isDone(j) || (j.attempts >= 2 && j.status !== 'pending'); }), 90000, 'the orphaned attempts to be placed again');
+      const follow = eventNarrator();
+      for (const id of victims) {
+        const j = S.jobs.get(id);
+        if (j.attempts >= 2) say(`${j.name}: attempt ${j.attempts} is on ${j.assigned_worker || 'a worker'}${j.assigned_worker === worker ? ' (it came back fast enough to win it)' : ''}.`, 'info', { job: id });
+        else say(`${j.name} finished before the crash landed.`, 'info', { job: id });
+      }
+      await follow(victims[0], ['reclaimed']);
+      await waitFor(() => victims.every(id => isDone(S.jobs.get(id))), 240000, 'the second attempts to finish');
+      say(`All ${victims.length} interrupted job(s) finished on a later attempt. Nothing was lost and nothing ran to completion twice: every worker write is guarded by the attempt number, which acts as a fencing token.`, 'ok');
+      await calibrate(ids);
+      await cancelJobs(ids);
+    },
+  },
+  {
+    id: 'partition', title: 'Network partition', tag: 'fault · ~40s', fault: true,
+    desc: 'Cut a worker off for 20s. The leader declares it dead and re-places its jobs. Its zombie attempts are fenced off when they try to write.',
+    async run() {
+      needChaos();
+      if (liveWorkers().length < 2) throw new Error('this needs at least two live workers');
+      await ensureCalibrated();
+      const slots = freeSlots(), d = difficultyFor(40), tag = rand();
+      say(`Starting ${slots} long proof-of-work jobs (difficulty ${d}, about ${hashEstimate(d)} each) so there is work in flight to strand.`);
+      const ids = [];
+      await pool([...Array(slots).keys()], 4, async i => {
+        ids.push((await submit({ name: `checksum-scan-${tag}-${i + 1}`, payload: { type: 'hash', data: `scan-${tag}-${i}`, difficulty: d }, timeout_ms: 300000 })).id);
+      });
+      const { worker, victims } = await pickBusyWorker(ids, 'the jobs to start');
+      say(`Cutting ${worker} off from the control plane for 20s while it runs ${victims.length} attempt(s). It keeps computing, but its heartbeats stop and it refuses new work.`, 'warn');
+      const r = await chaos('partition', worker, 20);
+      say(r.message);
+      const t0 = Date.now();
+      await waitFor(() => S.workers.find(w => w.instance === worker)?.alive === false, 25000, `${worker} to be presumed dead`);
+      say(`${fmtMs(Date.now() - t0)} after the cut, ${worker} was presumed dead. The leader's reaper puts its unfinished jobs back on the queue, and they run again under a new attempt number.`, 'warn');
+      const follow = eventNarrator();
+      const end = Date.now() + 30000;
+      while (Date.now() < end && !S.abort) {
+        const evs = await Promise.all(victims.map(id => follow(id, ['reclaimed', 'fenced'])));
+        if (evs.every((ev, i) => isDone(S.jobs.get(victims[i])) || ev.some(e => e.kind === 'fenced'))) break;
+        await sleep(1500);
+      }
+      for (const id of victims) {
+        const j = S.jobs.get(id), ev = S.events.get(id) || [];
+        if (ev.some(e => e.kind === 'fenced')) continue; // narrated above
+        if (j.attempts >= 2) say(`${j.name}: attempt ${j.attempts} is ${j.status} on ${j.assigned_worker || 'the queue'}.`, 'info', { job: id });
+        else if (isDone(j)) say(`${j.name} found its nonce before the reaper struck. Its lease was still valid, so the result was accepted.`, 'info', { job: id });
+      }
+      await waitFor(() => S.workers.find(w => w.instance === worker)?.alive, 45000, `${worker} to heal`);
+      say(`${worker} is heartbeating again and back in the pool. Its zombie attempts were dropped as soon as they wrote with a stale fencing token, so the same attempt can never be finished twice.`, 'ok');
+      await cancelJobs(ids);
+    },
+  },
+  {
+    id: 'leader', title: 'Kill the Raft leader', tag: 'fault · ~20s', fault: true,
+    desc: 'Crash the leading scheduler and keep submitting. The survivors elect a new leader and the gateway reroutes to it.',
+    async run() {
+      needChaos();
+      const old = S.raft && S.raft.leader;
+      if (!old) throw new Error('there is no leader right now: an election is in progress');
+      const oldTerm = S.raft.nodes.find(n => n.name === old)?.term;
+      say(`Crashing the Raft leader ${old} (term ${oldTerm}) with no graceful shutdown…`, 'warn');
+      const r = await chaos('crash', 'leader');
+      say(r.message);
+      // Spread submissions across the election window (the crash lands
+      // ~150ms after the call returns; an election takes a second or two).
+      const t0 = Date.now(), tag = rand(), ids = [], lat = [];
+      for (let i = 0; i < 8; i++) {
+        const s = performance.now();
+        ids.push((await submit({ name: `during-election-${tag}-${i + 1}`, payload: { type: 'hash', data: `elect-${tag}-${i}`, difficulty: 18 } })).id);
+        lat.push(performance.now() - s);
+        await sleep(400);
+      }
+      const slow = Math.max(...lat);
+      say(`Submitted ${ids.length} jobs across the failover and every one was accepted. ` +
+        (slow > 300 ? `The one that hit the election took ${fmtMs(slow)}: the gateway kept retrying until it found the new leader.` : `None even noticed: the slowest took ${fmtMs(slow)}.`), 'ok');
+      const nl = await waitFor(() => { const l = S.raft && S.raft.leader; return l && l !== old ? l : null; }, 30000, 'a new leader');
+      say(`${nl} leads term ${S.raft.nodes.find(n => n.name === nl)?.term}, about ${fmtMs(Date.now() - t0)} after the crash as seen by this page.`, 'ok');
+      await waitFor(() => ids.every(id => isDone(S.jobs.get(id))), 90000, 'the jobs to finish');
+      say('All of them ran to completion under the new leader.', 'ok');
+      await waitFor(() => { const n = S.raft && S.raft.nodes.find(x => x.name === old); return n && n.reachable && n.state === 'Follower'; }, 90000, `${old} to rejoin`);
+      say(`${old} restarted, rejoined as a follower and caught up on the log entries it missed.`, 'ok');
+    },
+  },
+  {
+    id: 'cancel', title: 'Cancel a running job', tag: '~5s',
+    desc: 'Start a long proof-of-work search, then cancel it while it runs. The worker stops computing within milliseconds.',
+    async run() {
+      await ensureCalibrated();
+      const d = difficultyFor(90), tag = rand();
+      const j = await submit({ name: `runaway-report-${tag}`, payload: { type: 'hash', data: `runaway-${tag}`, difficulty: d }, timeout_ms: 300000, max_attempts: 1 });
+      openJob(j.id);
+      say(`Submitted a long proof-of-work job (difficulty ${d}, about ${hashEstimate(d)} of CPU). Waiting for it to start…`, 'info', { job: j.id });
+      await waitFor(() => S.jobs.get(j.id)?.status === 'running' || isDone(S.jobs.get(j.id)), 60000, 'the job to start');
+      await sleep(2500);
+      const cur = S.jobs.get(j.id);
+      if (isDone(cur)) { say('It found a nonce before we could cancel it. Lucky! Run it again.', 'tip'); return; }
+      say(`Cancelling it after ${fmtMs(serverNow() - ts(cur.started_at))} of hashing on ${cur.assigned_worker}…`);
+      const t = performance.now();
+      await api('POST', `/jobs/${j.id}/cancel`);
+      say(`Cancelled in ${fmtMs(performance.now() - t)}. The leader committed the cancellation in Postgres first, then told ${cur.assigned_worker} to interrupt. The attempt's context was cancelled and the hash loop stopped at its next check. If the worker had been unreachable, its next lease check would have fenced the attempt off instead.`, 'ok', { job: j.id });
+    },
+  },
+  {
+    id: 'timeout', title: 'Timeouts', tag: '~6s',
+    desc: 'A heavy job with a 2-second deadline per attempt. Both attempts overrun it, so the job fails for good.',
+    async run() {
+      const j = await submit({ name: `slow-export-${rand()}`, payload: { type: 'hash', data: `slow-${rand()}`, difficulty: 28 }, timeout_ms: 2000, max_attempts: 2 });
+      openJob(j.id);
+      say('Submitted a heavy proof-of-work job with a 2s timeout and 2 attempts. Each attempt runs under its own deadline, and overrunning it counts as a retryable failure.', 'info', { job: j.id });
+      const ev = await followUntilDone(j.id, ['started', 'retry', 'failed', 'succeeded'], 60000);
+      if (ev.some(e => e.kind === 'failed')) say('Both attempts hit the deadline, so the job failed for good with the timeout as its error, and its worker slot was freed.', 'ok');
+      else say('It found a nonce inside 2s. Rare at difficulty 28! Run it again to see the timeout.', 'tip');
+    },
+  },
+];
+
+function renderScenarios() {
+  $('#scenarios').innerHTML = SCENARIOS.map(sc => {
+    const blocked = sc.fault && !S.cfg.chaos_enabled;
+    const running = S.scenario === sc.id;
+    const label = running ? 'Running…' : 'Run';
+    return `<div class="sc${running ? ' running' : ''}"><div class="sc-title">${esc(sc.title)} <span class="sc-tag${sc.fault ? ' fault' : ''}">${esc(sc.tag)}</span></div>` +
+      `<button class="btn small${running ? '' : ' primary'}" data-sc="${sc.id}"${S.scenario || blocked ? ' disabled' : ''}>${label}</button>` +
+      `<div class="sc-desc">${esc(sc.desc)}${blocked ? ' <span class="dim">(fault injection is off on this cluster)</span>' : ''}</div></div>`;
+  }).join('');
+  $('#stopBtn').hidden = !S.scenario;
+}
+
+async function runScenario(id) {
+  const sc = SCENARIOS.find(s => s.id === id);
+  if (!sc || S.scenario) return;
+  S.scenario = id; S.abort = false;
+  renderScenarios();
+  say(sc.title, 'head');
+  try {
+    await ensureToken();
+    if (!S.token) throw new Error('the job API needs a token: paste one in the bar at the top');
+    await sc.run();
+  } catch (e) {
+    say(e.message, e.message === 'scenario stopped' ? 'tip' : 'err');
+  } finally {
+    S.scenario = null; S.abort = false;
+    renderScenarios();
+  }
+}
+
+// ---------------------------------------------------------------- new job dialog
+const TEMPLATES = {
+  sleep: { name: 'nightly-cleanup', payload: { type: 'sleep', duration_ms: 3000, fail_attempts: 0 }, hint: 'Waits duration_ms (up to 60000). fail_attempts makes the first N attempts fail, which is handy for watching retries.' },
+  hash: { name: 'proof-of-work', payload: { type: 'hash', data: 'hello ironwork', difficulty: 22 }, hint: 'Finds a nonce so that SHA-256(data:nonce) starts with `difficulty` zero bits (up to 28). Each extra bit doubles the expected work.' },
+  primes: { name: 'count-primes', payload: { type: 'primes', limit: 20000000 }, hint: 'Counts the primes up to limit with a sieve of Eratosthenes (limit up to 50,000,000).' },
+  wordcount: { name: 'word-frequencies', payload: { type: 'wordcount', text: 'It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness', top: 5 }, hint: 'Counts lines, words and characters in text, and reports the top N words.' },
+  http_fetch: { name: 'fetch-page', payload: { type: 'http_fetch', url: 'https://example.com/' }, hint: 'Fetches a public URL and hashes the body. Private and link-local addresses are blocked. A 4xx response fails for good; 5xx responses and timeouts are retried.' },
+  mandelbrot: { name: 'mandelbrot-render', payload: { type: 'mandelbrot', x_min: -2.5, x_max: 1, y_min: -1.25, y_max: 1.25, width: 448, height: 320, max_iter: 800, samples: 2 }, hint: 'Renders a region of the Mandelbrot set to a PNG (up to 512×512 px, max_iter up to 20000, samples up to 4).' },
+};
+function jobFormBody() {
+  let payload;
+  try { payload = JSON.parse($('#fPayload').value); } catch (e) { return { error: 'Payload is not valid JSON: ' + e.message }; }
+  return { body: { name: $('#fName').value.trim(), payload, priority: Number($('#fPri').value), max_attempts: Number($('#fAtt').value), timeout_ms: Number($('#fTo').value) } };
+}
+function updateCurl() {
+  const { body } = jobFormBody();
+  const tokenLine = S.cfg.demo_mode
+    ? `TOKEN=$(curl -s -X POST ${location.origin}/demo/token | jq -r .token)\n`
+    : 'TOKEN=$(make token)\n';
+  $('#fCurl').textContent = tokenLine + `curl -s -X POST ${location.origin}/jobs \\\n  -H "Authorization: Bearer $TOKEN" \\\n  -H 'Content-Type: application/json' \\\n  -d ${shellQuote(JSON.stringify(body || {}))}`;
+}
+function pickTemplate(type) {
+  const t = TEMPLATES[type] || { name: type, payload: { type }, hint: '' };
+  $('#fName').value = t.name;
+  $('#fPayload').value = JSON.stringify(t.payload, null, 2);
+  $('#fHint').innerHTML = md(t.hint);
+  updateCurl();
+}
+function openNewJob() {
+  const types = S.cfg.job_types.length ? S.cfg.job_types : Object.keys(TEMPLATES);
+  const sel = $('#fType');
+  if (!sel.options.length) {
+    sel.innerHTML = types.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+    sel.value = types.includes('hash') ? 'hash' : types[0];
+    pickTemplate(sel.value);
+  }
+  $('#fErr').textContent = '';
+  updateCurl();
+  $('#newJob').showModal();
+}
+
+// ---------------------------------------------------------------- wiring
+function wire() {
+  $('#scenarios').addEventListener('click', e => { const b = e.target.closest('[data-sc]'); if (b) runScenario(b.dataset.sc); });
+  $('#stopBtn').addEventListener('click', () => { S.abort = true; });
+  $('#stageGo').addEventListener('click', () => runScenario('render'));
+  $('#clearLog').addEventListener('click', () => { $('#log').innerHTML = ''; });
+  $('#log').addEventListener('click', e => { const a = e.target.closest('[data-job]'); if (a) openJob(a.dataset.job); });
+  $('#filters').addEventListener('click', e => {
+    const b = e.target.closest('[data-f]');
+    if (!b) return;
+    S.filter = b.dataset.f; ls.set('ironwork.filter', S.filter); renderJobs();
+  });
+  $('#jobRows').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) openJob(tr.dataset.id); });
+  $('#dClose').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.selected && !$('#newJob').open) closeDrawer(); });
+  $('#drawer').addEventListener('click', async e => {
+    const copy = e.target.closest('[data-copy]');
+    if (copy) { navigator.clipboard?.writeText(copy.dataset.copy); copy.textContent = 'Copied'; return; }
+    if (e.target.id === 'dCancel') {
+      e.target.disabled = true;
+      try {
+        await api('POST', `/jobs/${S.selected}/cancel`);
+        S.drawerFinal = false;
+        say('Cancelled from the job panel.', 'ok', { job: S.selected });
+      } catch (err) { toast(err.message, 'err'); e.target.disabled = false; }
+    }
+  });
+  document.body.addEventListener('click', async e => {
+    const b = e.target.closest('[data-chaos]');
+    if (!b) return;
+    const action = b.dataset.chaos, target = b.dataset.target;
+    b.disabled = true;
+    try {
+      await ensureToken();
+      const r = await chaos(action, target, action === 'partition' ? 20 : 0);
+      say(r.message, 'warn');
+    } catch (err) { say(err.message, 'err'); toast(err.message, 'err'); b.disabled = false; }
+  });
+  $('#stageOverlay').addEventListener('click', e => {
+    if (!S.render) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const c = Math.floor((e.clientX - rect.left) / rect.width * GRID), r = Math.floor((e.clientY - rect.top) / rect.height * GRID);
+    const t = S.render.tiles.find(t => t.r === r && t.c === c);
+    if (t && t.id) openJob(t.id);
+  });
+  $('#showWorkers').addEventListener('change', renderStage);
+  $('#viewSel').innerHTML = Object.entries(VIEWS).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('');
+  $('#intro').open = ls.get('ironwork.intro', true);
+  $('#intro').addEventListener('toggle', () => ls.set('ironwork.intro', $('#intro').open));
+
+  $('#tokenSave').addEventListener('click', () => {
+    const tok = $('#tokenInput').value.trim();
+    const claims = decodeJWT(tok);
+    if (!claims) { toast('That does not look like a JWT.', 'err'); return; }
+    if (claims.exp && claims.exp * 1000 < Date.now()) { toast('That token has expired. Mint a new one with `make token`.', 'err'); return; }
+    setToken(tok, claims.sub || 'token', (claims.exp || 0) * 1000 || Date.now() + 3600e3);
+    $('#tokenInput').value = '';
+    pollJobs();
+  });
+
+  $('#newJobBtn').addEventListener('click', openNewJob);
+  $('#fType').addEventListener('change', e => pickTemplate(e.target.value));
+  $('#fPri').addEventListener('input', e => { $('#fPriOut').textContent = e.target.value; updateCurl(); });
+  ['#fName', '#fPayload', '#fAtt', '#fTo'].forEach(s => $(s).addEventListener('input', updateCurl));
+  $('#fCancel').addEventListener('click', () => $('#newJob').close());
+  $('#fCopy').addEventListener('click', () => { navigator.clipboard?.writeText($('#fCurl').textContent); $('#fCopy').textContent = 'Copied'; });
+  $('#jobForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const { body, error } = jobFormBody();
+    if (error) { $('#fErr').textContent = error; return; }
+    $('#fSubmit').disabled = true; $('#fErr').textContent = '';
+    try {
+      const j = await submit(body);
+      $('#newJob').close();
+      say(`Submitted ${j.name} (${j.type}, priority ${j.priority}).`, 'info', { job: j.id });
+      openJob(j.id);
+    } catch (err) { $('#fErr').textContent = err.message; }
+    finally { $('#fSubmit').disabled = false; }
+  });
+
+  // Ticking UI (countdowns, elapsed times) between polls.
+  setInterval(() => { if (S.raft) renderCluster(); }, 1000);
+}
+
+async function boot() {
+  wire();
+  const link = readHash();
+  loadStoredToken(link.token);
+  try { S.cfg = await api('GET', '/api/config', undefined, { auth: false }); }
+  catch (e) { toast('Could not load the console config: ' + e.message, 'err'); }
+  renderLinks();
+  renderIdent();
+  renderScenarios();
+  renderStage();
+  if (S.cfg.demo_mode) {
+    $('#footer').innerHTML = 'This is a shared public demo: every visitor sees the same cluster and the same jobs, finished jobs are deleted after a few hours, and requests are rate-limited per visitor. Fault injection waits 10s between faults so the cluster can recover.';
+    ensureToken().catch(e => toast(e.message, 'err'));
+  }
+  every(1000, pollJobs);
+  every(1500, pollRaft);
+  every(2000, pollStats);
+  every(5000, pollHealth);
+  every(1000, pollDrawer);
+  if (link.job) openJob(link.job);
+}
+boot();
+</script>
+</body>
+</html>

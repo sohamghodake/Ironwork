@@ -1,0 +1,34 @@
+# Public entry point for the demo (docker-compose.demo.yml). Caddy obtains
+# and renews a Let's Encrypt certificate for $DEMO_SITE automatically; the
+# hostname must resolve to this machine and ports 80/443 must be open.
+{$DEMO_SITE} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	# Prometheus scrapes metrics on the compose network; they are not public.
+	handle /metrics {
+		respond 404
+	}
+
+	# Grafana (anonymous Viewer) and Jaeger are configured to serve from
+	# these sub-paths, so the prefix is passed through unchanged.
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+	handle /jaeger* {
+		reverse_proxy jaeger:16686
+	}
+
+	# Everything else is the gateway: the console at /, the REST API, and
+	# the instrument panel and CRDT dashboard.
+	handle {
+		reverse_proxy gateway:8080
+	}
+}

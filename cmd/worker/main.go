@@ -2,19 +2,26 @@
 // (ExecuteJob rejects with ResourceExhausted at capacity — backpressure) and
 // heartbeats its liveness and load to every scheduler so the leader can
 // steer placement and detect crashes (Phase 4). It owns every job status
-// transition in Postgres after acceptance; execution is still the stub
-// (sleep + return).
+// transition in Postgres after acceptance, runs each payload's typed handler
+// (internal/executor) with retries, timeouts, progress and cancellation, and
+// persists the result on the job (Phase 8). On boot it re-enqueues any
+// attempts its previous incarnation was running when it died.
 package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/app"
+	"github.com/sohamghodake/ironwork/internal/chaos"
+	"github.com/sohamghodake/ironwork/internal/executor"
 	"github.com/sohamghodake/ironwork/internal/grpcx"
 	"github.com/sohamghodake/ironwork/internal/healthsvc"
 	"github.com/sohamghodake/ironwork/internal/heartbeat"
@@ -26,6 +33,9 @@ import (
 )
 
 const drainTimeout = 30 * time.Second
+
+// orphanReason explains a boot-time reclaim on the job's timeline.
+const orphanReason = "re-enqueued: %s restarted, so the attempt its previous incarnation was running is orphaned"
 
 func main() {
 	cfg, log := app.MustLoad("worker")
@@ -54,12 +64,22 @@ func main() {
 	}
 	defer reporter.Close()
 
-	svc := workersvc.New(cfg.Instance, store.New(pool), cfg.Capacity, reporter, log)
+	executor.Configure(executor.Options{AllowPrivateNetworks: cfg.FetchAllowPrivate})
+
+	st := store.New(pool)
+	svc := workersvc.New(cfg.Instance, st, cfg.Capacity, reporter, log)
+
+	// Instance names are unique and a fresh process runs nothing, so any job
+	// still assigned to this name is left over from a previous incarnation
+	// that crashed. Hand those back to the queue before serving: waiting for
+	// the reaper would not work if we restart faster than the dead-TTL.
+	reclaimOrphans(st, cfg.Instance, log)
 
 	hb, err := heartbeat.New(heartbeat.Config{
 		Instance:   cfg.Instance,
 		Capacity:   svc.Capacity(),
 		Inflight:   svc.Inflight,
+		Paused:     svc.Partitioned,
 		Schedulers: cfg.Schedulers,
 		TLS:        clientTLS,
 	}, log)
@@ -74,6 +94,7 @@ func main() {
 	srv := grpc.NewServer(grpcx.ServerOptions(serverTLS, cfg.Component)...)
 	ironworkv1.RegisterWorkerServiceServer(srv, svc)
 	ironworkv1.RegisterHealthServiceServer(srv, healthsvc.New(cfg.Component, cfg.Instance))
+	ironworkv1.RegisterChaosServiceServer(srv, chaos.New(cfg.Instance, cfg.ChaosEnabled, svc.Partition, log))
 
 	// Publish this worker's load for Prometheus.
 	metrics.WorkerCapacity.WithLabelValues(cfg.Instance).Set(float64(svc.Capacity()))
@@ -90,10 +111,32 @@ func main() {
 		}
 	}()
 
-	log.Info().Int("capacity", svc.Capacity()).Int("schedulers", len(cfg.Schedulers)).Msg("worker starting")
+	log.Info().Int("capacity", svc.Capacity()).Int("schedulers", len(cfg.Schedulers)).
+		Bool("chaos", cfg.ChaosEnabled).Bool("fetch_allow_private", cfg.FetchAllowPrivate).Msg("worker starting")
 	app.ServeGRPC(srv, cfg.GRPCAddr, log)
 
 	// ServeGRPC returns after GracefulStop: no new RPCs, but accepted jobs may
 	// still be executing.
 	svc.Drain(drainTimeout)
+}
+
+// reclaimOrphans re-enqueues jobs a previous incarnation of this worker left
+// scheduled or running, retrying while the database comes up.
+func reclaimOrphans(st *store.Store, instance string, log zerolog.Logger) {
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		jobs, err := st.ReclaimJobs(ctx, instance, instance, fmt.Sprintf(orphanReason, instance))
+		cancel()
+		if err == nil {
+			if len(jobs) > 0 {
+				log.Warn().Int("jobs", len(jobs)).Msg("re-enqueued attempts orphaned by a previous crash")
+			}
+			return
+		}
+		if attempt == 10 || errors.Is(err, context.Canceled) {
+			log.Error().Err(err).Msg("reclaim orphaned attempts (giving up; the reaper will cover them)")
+			return
+		}
+		time.Sleep(time.Second)
+	}
 }

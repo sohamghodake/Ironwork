@@ -1,12 +1,14 @@
-// Package dispatch fans job executions out to workers over mTLS gRPC. Phase 1
-// placement is deliberately dumb: round-robin over a static worker list with
-// fall-through to the next worker on error. The scheduler service replaces
-// this in Phase 2.
+// Package dispatch fans job executions out to workers over mTLS gRPC: it
+// offers a job to the eligible workers in order (the heartbeat registry's
+// candidates — live, non-full, most headroom first) and falls through to the
+// next on rejection. It also forwards cancel requests to the worker running
+// a job.
 package dispatch
 
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"sort"
 	"sync/atomic"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	ironworkv1 "github.com/sohamghodake/ironwork/gen/ironwork/v1"
 	"github.com/sohamghodake/ironwork/internal/grpcx"
@@ -24,9 +28,15 @@ import (
 // a healthy worker answers almost immediately.
 const perAttemptTimeout = 3 * time.Second
 
+// ErrNoCapacity means every eligible worker is full (or none is eligible):
+// backpressure, not a fault. The job should wait in the queue, and the
+// attempt does not count against its dispatch budget.
+var ErrNoCapacity = errors.New("no worker capacity")
+
 // executeClient is the slice of WorkerServiceClient dispatch needs.
 type executeClient interface {
 	ExecuteJob(ctx context.Context, in *ironworkv1.ExecuteJobRequest, opts ...grpc.CallOption) (*ironworkv1.ExecuteJobResponse, error)
+	CancelExecution(ctx context.Context, in *ironworkv1.CancelExecutionRequest, opts ...grpc.CallOption) (*ironworkv1.CancelExecutionResponse, error)
 }
 
 type worker struct {
@@ -106,29 +116,58 @@ func (d *Dispatcher) eligible() []worker {
 
 // Dispatch offers the job to eligible workers in order and returns the
 // instance name of the first that accepts. Rejections (including
-// ResourceExhausted backpressure) fall through to the next candidate.
+// ResourceExhausted backpressure) fall through to the next candidate. When
+// nothing accepted and every refusal was backpressure, the error wraps
+// ErrNoCapacity.
 func (d *Dispatcher) Dispatch(ctx context.Context, job *store.Job) (string, error) {
 	workers := d.eligible()
 	if len(workers) == 0 {
-		return "", fmt.Errorf("dispatch: no available workers for job %s", job.ID)
+		return "", fmt.Errorf("dispatch: no available workers for job %s: %w", job.ID, ErrNoCapacity)
 	}
 
 	var lastErr error
+	allFull := true
 	for _, w := range workers {
 		actx, cancel := context.WithTimeout(ctx, perAttemptTimeout)
 		resp, err := w.client.ExecuteJob(actx, &ironworkv1.ExecuteJobRequest{
-			JobId:   job.ID,
-			Name:    job.Name,
-			Payload: job.Payload,
+			JobId:       job.ID,
+			Name:        job.Name,
+			Payload:     job.Payload,
+			MaxAttempts: uint32(job.MaxAttempts), //nolint:gosec // 1..10
+			TimeoutMs:   uint32(job.TimeoutMS),   //nolint:gosec // bounded at submission
 		})
 		cancel()
 		if err == nil {
 			return resp.WorkerInstance, nil
 		}
 		lastErr = err
+		if status.Code(err) == codes.ResourceExhausted {
+			d.log.Debug().Str("worker", w.name).Str("job_id", job.ID).Msg("worker full")
+			continue
+		}
+		allFull = false
 		d.log.Warn().Err(err).Str("worker", w.name).Str("job_id", job.ID).Msg("worker rejected dispatch")
 	}
+	if allFull {
+		return "", fmt.Errorf("dispatch: every worker is full for job %s: %w", job.ID, ErrNoCapacity)
+	}
 	return "", fmt.Errorf("dispatch: no worker accepted job %s: %w", job.ID, lastErr)
+}
+
+// CancelExecution asks the named worker to interrupt the job's running
+// attempt and reports whether it was running there.
+func (d *Dispatcher) CancelExecution(ctx context.Context, workerName, jobID string) (bool, error) {
+	w, ok := d.byName[workerName]
+	if !ok {
+		return false, fmt.Errorf("dispatch: unknown worker %q", workerName)
+	}
+	cctx, cancel := context.WithTimeout(ctx, perAttemptTimeout)
+	defer cancel()
+	resp, err := w.client.CancelExecution(cctx, &ironworkv1.CancelExecutionRequest{JobId: jobID})
+	if err != nil {
+		return false, fmt.Errorf("dispatch: cancel on %s: %w", workerName, err)
+	}
+	return resp.Interrupted, nil
 }
 
 // Close tears down all worker connections.

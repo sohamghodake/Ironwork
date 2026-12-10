@@ -7,15 +7,47 @@ eventual consistency, transactional outbox, and full observability.
 A **job** here is a unit of work placed and executed across worker nodes
 (think Kubernetes scheduler or CI runner pool) — not cron time-scheduling.
 
-> **Status: Phase 7 complete — full observability.** Every service exports
-> **Prometheus** metrics (gRPC/HTTP RED signals plus domain gauges: Raft
-> leader/term, outbox backlog, worker load, CRDT outcomes) and **OpenTelemetry**
-> traces over OTLP to **Jaeger** — a job submission is one trace spanning the
-> gateway and the scheduler it routes to. **Grafana** ships a provisioned
-> dashboard, and a custom **instrument panel** at `localhost:8080/` unifies the
-> live cluster state on one screen. Earlier phases: transactional outbox
-> (`/outbox`), CRDT convergence (`/crdt`), Raft placement (`/raft`),
-> backpressure + crash reassignment (`/workers`).
+> **Status: Phase 8 complete — real work, real scheduler semantics, and a
+> live demo.** Workers execute typed jobs (Mandelbrot tiles, SHA-256 proof of
+> work, prime sieves, word counts, SSRF-guarded HTTP fetches) under per-job
+> **priority, retry budget with exponential backoff, and timeout**. Jobs can
+> be **cancelled** mid-run, every step lands on a per-job **timeline**, and
+> attempt numbers act as **fencing tokens** so a zombie worker can never
+> finish a job twice. The gateway serves a **live console** at `/` with
+> guided scenarios and fault injection (crash a scheduler or worker, partition
+> a worker) behind guard rails, plus a one-command public HTTPS deployment.
+> See [Job execution](#job-execution-phase-8) and [DEMO.md](DEMO.md).
+> Earlier phases: observability (Prometheus, OpenTelemetry → Jaeger, Grafana),
+> transactional outbox (`/outbox`), CRDT convergence (`/crdt`), Raft placement
+> (`/raft`), backpressure + crash reassignment (`/workers`).
+
+## Live console & public demo
+
+```sh
+make dev        # boot the cluster (3 schedulers, 3 workers, Postgres, observability)
+make console    # prints http://localhost:8080/#token=… — open it
+```
+
+The console drives the real cluster through the REST API:
+
+- **Scenarios with a narrator:** a 36-tile distributed render, retries with
+  backoff, a priority queue, crashing a busy worker, a network partition with
+  fencing, killing the Raft leader mid-traffic, cancellation, and timeouts.
+- **Cluster controls:** each scheduler and worker has *crash* / *partition*
+  buttons. The gateway refuses any fault that would cost the Raft quorum or
+  the last live worker, and spaces faults 10s apart.
+- **Live state:** Raft roles and terms, worker slots and heartbeats, the
+  outbox queue, component health, and a jobs table with progress bars.
+- **Job panel:** status, attempts, result (rendered PNGs, a `sha256sum`
+  command that verifies a proof of work), and the full timeline. Shareable as
+  `/#job=<id>`.
+
+To put it on the internet, `make demo` layers
+[`docker-compose.demo.yml`](docker-compose.demo.yml) on top. That adds Caddy
+with automatic HTTPS, self-serve visitor tokens, per-IP rate limits, data
+retention, CPU caps, and read-only Grafana/Jaeger under `/grafana` and
+`/jaeger`. It needs a VM, a hostname and a three-line `.env`; see
+**[DEMO.md](DEMO.md)**.
 
 ## Observability & UIs (Phase 7)
 
@@ -23,7 +55,8 @@ After `make dev`, everything below is live:
 
 | URL | What |
 |---|---|
-| `localhost:8080/` | **Instrument panel** — live mission control (consensus, workers, outbox, CRDT, health) |
+| `localhost:8080/` | **Live console** — scenarios, fault injection, jobs, timelines (open via `make console`) |
+| `localhost:8080/panel` | **Instrument panel** — compact mission control (consensus, workers, outbox, CRDT, health) |
 | `localhost:8080/crdt` | CRDT convergence dashboard (Partition / Heal) |
 | `localhost:3000` | **Grafana** — Ironwork Overview dashboard (anonymous admin) |
 | `localhost:16686` | **Jaeger** — distributed traces across services |
@@ -53,8 +86,9 @@ methodology and résumé-ready framing there.
 | Test coverage | **59.6%** internal; core logic **80–100%** (CRDT 100%) |
 
 > These are **control-plane resilience and latency** figures on a single-host
-> compose cluster with synthetic (sleep-stub) jobs and 2 workers — not raw
-> throughput, which here would only measure the stub. `1.8s` failover and `8s`
+> compose cluster with `sleep` jobs (the CPU-free type) and 2 workers (the
+> cluster has since grown to 3) — not
+> raw throughput, which here would only time the sleep. `1.8s` failover and `8s`
 > reassignment map directly to the tuned Raft election timeout and the 8s
 > heartbeat dead-TTL.
 
@@ -150,8 +184,9 @@ curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8080/jobs?status=running&li
 curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs -d '{"name":"doomed","payload":{"fail":true}}'
 ```
 
-Payload contract (stub executor): `{"duration_ms": <0-60000>,
-"fail": <bool>}`; empty payload sleeps 1s and succeeds. The flow:
+A payload without a `type` is a `sleep` job: `{"duration_ms": <0-60000>,
+"fail": <bool>}`; an empty payload sleeps 1s and succeeds. The job types that
+do real work are under [Job execution](#job-execution-phase-8). The flow:
 
 ```
 POST /jobs
@@ -164,7 +199,7 @@ POST /jobs
                        └─ relay (leader-only) drains the outbox:
                             ├─ WorkerService.ExecuteJob   (live, non-full worker)
                             │    └─ worker: UPDATE scheduled → ack
-                            │         └─ async: running → sleep → succeeded/failed
+                            │         └─ async: running → typed handler → succeeded (+result) / failed
                             ├─ mark outbox row dispatched
                             └─ Raft log ← placement decision (replicates to 3 FSMs)
 GET /jobs/{id}
@@ -215,11 +250,11 @@ execution attempts and a 60s placement budget for never-executed jobs.
 **See backpressure** — flood more work than the pool can hold:
 
 ```sh
-for i in $(seq 7); do
+for i in $(seq 9); do
   curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs -d '{"name":"flood","payload":{"duration_ms":6000}}' &
 done; wait
-curl -s localhost:8080/workers    # workers at 2/2, extras pending
-# ...seconds later the reaper drains the queue: all 7 succeeded
+curl -s localhost:8080/workers    # all 3 workers at 2/2, extras pending
+# ...seconds later the queue drains as slots free up: all 9 succeeded
 ```
 
 **See crash reassignment** — kill a worker mid-job:
@@ -293,13 +328,13 @@ same transaction. Budgets: 3 execution attempts, 30 dispatch attempts.
 scheduler that accepted it:
 
 ```sh
-docker compose stop worker-1 worker-2          # nothing can dispatch
+docker compose stop worker-1 worker-2 worker-3 # nothing can dispatch
 for i in $(seq 5); do curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs \
   -d '{"name":"durable","payload":{"duration_ms":400}}' -o /dev/null; done
 curl -s localhost:8080/outbox                  # {"pending":5, ...} — committed, undispatched
 
 docker compose kill $(…leader from /raft…)     # SIGKILL the leader mid-backlog
-docker compose start worker-1 worker-2         # bring workers back
+docker compose start worker-1 worker-2 worker-3 # bring workers back
 curl -s localhost:8080/outbox                  # the NEW leader's relay drains it to 0
 curl -s -H "Authorization: Bearer $TOKEN" 'localhost:8080/jobs?limit=20'         # all five durable jobs succeeded
 ```
@@ -309,6 +344,88 @@ scheduler after it — `dispatched` climbs to the full count, `pending` returns
 to 0, `failed` stays 0. Under normal load the relay is woken on submit, so
 `pending` is usually 0 and dispatch latency is sub-tick.
 
+## Job execution (Phase 8)
+
+Workers run real work, not a timer. A payload's `type` selects the handler
+(`internal/executor`), and every other field is validated **at submission**:
+the scheduler rejects an unknown type, an unknown field or an out-of-range
+parameter with `400`, instead of letting the job fail seconds later on a
+worker. On success the handler's output is persisted on the job and returned
+as `result` by `GET /jobs/{id}`. Every execution is timed into
+`ironwork_worker_job_duration_seconds{type,outcome}`.
+
+| `type` | Work | Parameters (default, max) | Result |
+|---|---|---|---|
+| `mandelbrot` | **CPU**: render a region of the Mandelbrot set to a PNG. Smooth coloring depends only on each pixel, so tiles rendered on different workers stitch seamlessly | `x_min…y_max` (whole set), `width`/`height` (128, 512), `max_iter` (500, 20000), `samples` (1, 4: supersampling) | `png` (data URI), `mean_iterations`, `in_set_pixels`, `elapsed_ms` |
+| `hash` | **CPU**: proof of work. Finds the smallest nonce whose `sha256("<data>:<nonce>")` starts with *difficulty* zero bits; each extra bit doubles the work | `data`, `difficulty` (16, 28) | `nonce`, `hash`, `iterations`, `hashes_per_sec` |
+| `primes` | **CPU + memory**: sieve of Eratosthenes up to `limit` | `limit` (1 000 000, 50 000 000) | `count`, `largest` |
+| `wordcount` | **data processing**: count lines, words, chars and unique words, and rank the most frequent | `text`, `top` (5, 50) | `lines`, `words`, `chars`, `unique`, `top[]` |
+| `http_fetch` | **I/O**: GET a public URL and stream the body through SHA-256 (first 1 MiB). Private, loopback, link-local and CGNAT addresses are refused at dial time, so redirects and DNS rebinding cannot reach them | `url`, `timeout_ms` (10000, 60000) | `status`, `bytes`, `sha256`, `content_type` |
+| `sleep` (default) | wait, then succeed; the deterministic job the benchmarks use. `fail_attempts: n` fails the first *n* attempts, to exercise retries | `duration_ms` (1000, 60000), `fail`, `fail_attempts` (0, 10) | `slept_ms` |
+
+### Execution policy
+
+Each job carries its own policy, set at submission:
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs -d '{
+  "name": "nightly-report",
+  "payload": {"type": "hash", "data": "ironwork", "difficulty": 24},
+  "priority": 8, "max_attempts": 4, "timeout_ms": 30000
+}'
+```
+
+`priority` is 0–9 (default 5): the leader drains the outbox by priority, then
+age. `max_attempts` is 1–10 (default 3), the retry budget. `timeout_ms` is
+100ms–5m (default 2m), the deadline per attempt.
+
+- **Retries.** A failed attempt is retried with exponential backoff (1s, 2s,
+  4s… capped at 30s, with ±20% jitter) until the budget is spent. The delay
+  is the outbox row's `available_at`, so the queue enforces it and a waiting
+  retry survives crashes and failovers. The relay wakes exactly when the next
+  backoff expires. **Permanent** errors (invalid input, HTTP 4xx, a blocked
+  address) fail at once.
+- **Timeouts.** Each attempt runs under its own deadline, and an overrun is a
+  retryable failure.
+- **Cancellation.** `POST /jobs/{id}/cancel` (409 if already finished). The
+  leader records the cancellation in Postgres first, then interrupts the
+  worker over gRPC. An unreachable worker loses the attempt at its next lease
+  check.
+- **Fencing.** The attempt number is a fencing token: every worker write
+  (progress, result, retry) is guarded by
+  `status = 'running' AND attempts = n`. A worker that was presumed dead,
+  partitioned or superseded has its writes rejected, and stops the attempt
+  within 2s (progress writes double as lease checks).
+- **Crash recovery.** A restarted worker re-enqueues the attempts its previous
+  incarnation was running before it accepts new work. If it stays down, the
+  leader's reaper reclaims them after the 8s heartbeat dead-TTL.
+- **Timelines.** `GET /jobs/{id}/events` lists who did what and when:
+  `submitted`, `queued`, `dispatched`, `started`, `log`, `retry`,
+  `succeeded`, `failed`, `cancelled`, `reclaimed`, `fenced`.
+
+```sh
+# A job that fails twice, then succeeds on attempt 3:
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs \
+  -d '{"name":"flaky","payload":{"type":"sleep","duration_ms":300,"fail_attempts":2},"max_attempts":4}'
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8080/jobs/<id>/events
+# submitted → dispatched → started → retry ("retrying in 1s") → dispatched (1.0s later)
+#   → started → retry ("retrying in 2.1s") → dispatched → started → succeeded
+
+# Verify a proof of work yourself: same digest, leading hex zeros
+printf 'ironwork:<nonce>' | sha256sum
+
+# Validation happens at the edge, before anything is persisted:
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/jobs \
+  -d '{"name":"bad","payload":{"type":"hash","difficulty":99}}'
+# → 400 {"error":"invalid payload: hash: difficulty must be between 1 and 28 bits"}
+```
+
+Other endpoints: `GET /stats` (counts by status, throughput, mean run time),
+`POST /chaos/crash` and `POST /chaos/partition` (`cluster:admin`; fault
+injection behind guard rails, enabled with `IRONWORK_CHAOS_ENABLED`),
+`GET /api/config` and `POST /demo/token` (the console's bootstrap; tokens
+only in demo mode).
+
 ## How the health check flows
 
 ```
@@ -316,7 +433,7 @@ curl :8080/health
    └─ gateway (REST, chi)
         └─ observer  HealthService.ClusterCheck   (mTLS gRPC)
              ├─ scheduler-1/2/3  HealthService.Check   (mTLS gRPC)
-             ├─ worker-1/2       HealthService.Check   (mTLS gRPC)
+             ├─ worker-1/2/3     HealthService.Check   (mTLS gRPC)
              ├─ statemanager     HealthService.Check   (mTLS gRPC)
              └─ postgres-primary ping (pgx)
 ```
@@ -331,6 +448,8 @@ replica pair; only the primary is required in Phase 0.
 |--------------|-------------------------------------------------------------|
 | `make certs` | Generate cluster CA + service cert (prerequisite)           |
 | `make dev`   | Boot the full cluster via compose                            |
+| `make console` | Print a URL that opens the live console with an 8h admin token |
+| `make demo` / `demo-down` / `demo-logs` | Public HTTPS demo (Caddy, demo mode); see [DEMO.md](DEMO.md) |
 | `make proto` | Regenerate `gen/` via buf **remote** plugins (no local protoc; needs network on first run) |
 | `make build` | Compile all packages                                         |
 | `make lint`  | golangci-lint                                                |
@@ -347,9 +466,13 @@ proto/ironwork/v1/   contracts: JobService, WorkerService, StateService, HealthS
 gen/                 committed buf codegen output — never hand-edit
 cmd/                 gateway, scheduler, worker, statemanager, observer, migrate, token
 internal/            auth (JWT), config, logging, tlsutil, raftnode, registry, reaper,
-                     outbox (dispatch relay), crdt, statesvc, gateway/observer logic
+                     outbox (dispatch relay), executor (typed job handlers), crdt,
+                     statesvc, chaos (fault injection), ratelimit, retention,
+                     gatewayhttp (REST + the embedded console), observer logic
 migrations/          goose SQL — partitioned jobs table + dispatch outbox
 deploy/postgres/     primary replication init + replica bootstrap scripts
+deploy/demo/         Caddyfile + .env.example for the public demo (DEMO.md)
+.github/workflows/   CI: build, vet, race tests (with testcontainers), lint, compose checks
 ```
 
 ## Phase plan
@@ -364,6 +487,7 @@ deploy/postgres/     primary replication init + replica bootstrap scripts
 | **5 ✅** | CRDT statemanager | `localhost:8080/crdt` dashboard: Partition → shards diverge, Heal → reconverge, no lost increments |
 | **6 ✅** | Transactional outbox dispatch | kill leader mid-backlog → new leader's relay still dispatches every buffered job; `GET /outbox` |
 | **7 ✅** | OTEL + Prometheus, frontend instrument panel | Prometheus scrapes 9 services; Jaeger shows cross-service traces; Grafana dashboard; live panel at `/` |
+| **8 ✅** | Real job execution + scheduler semantics + live demo — typed payloads, results, priority, retries with backoff, timeouts, cancellation, timelines, fencing, fault injection, public deployment | the console at `/`: render 36 tiles across workers, crash one mid-render and watch its tiles finish elsewhere; `GET /jobs/{id}/events` tells each job's story |
 | Later | Redis, then Kafka (replaces the outbox) | — |
 
 Stack: Go 1.23 · gRPC + buf remote plugins · pgx v5 · goose v3 · chi ·

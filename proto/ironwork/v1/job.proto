@@ -6,11 +6,24 @@ import "google/protobuf/timestamp.proto";
 
 // JobService is the client-facing API for submitting and inspecting jobs.
 // A job is a unit of work to be placed on and executed by a worker node.
-// Phase 0/1 jobs are trivial stubs (sleep + return).
+// The payload is a typed JSON document: "type" selects the worker's handler
+// (sleep, hash, primes, wordcount, http_fetch, mandelbrot) and the other
+// fields are its parameters; the worker stores the handler's output in
+// Job.result. Execution policy (priority, attempt budget, per-attempt
+// timeout) travels beside the payload, not inside it.
 service JobService {
   rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
   rpc GetJob(GetJobRequest) returns (GetJobResponse);
   rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+  // CancelJob stops a job that has not finished: a pending job never runs,
+  // a running one has its attempt interrupted on the worker. Leader-only.
+  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+  // ListJobEvents returns a job's timeline: submission, each dispatch and
+  // attempt, handler log lines, retries, reclaims, and the outcome.
+  rpc ListJobEvents(ListJobEventsRequest) returns (ListJobEventsResponse);
+  // GetJobStats summarizes the job table: counts by status and recent
+  // throughput. Served by any scheduler — a plain Postgres read.
+  rpc GetJobStats(GetJobStatsRequest) returns (GetJobStatsResponse);
   // GetOutboxStats reports the transactional dispatch outbox's backlog
   // (Phase 6). Served by any scheduler — a plain Postgres read.
   rpc GetOutboxStats(GetOutboxStatsRequest) returns (GetOutboxStatsResponse);
@@ -36,6 +49,7 @@ enum JobStatus {
   JOB_STATUS_RUNNING = 3;
   JOB_STATUS_SUCCEEDED = 4;
   JOB_STATUS_FAILED = 5;
+  JOB_STATUS_CANCELLED = 6;
 }
 
 message Job {
@@ -53,11 +67,32 @@ message Job {
   // state; unset until then.
   google.protobuf.Timestamp started_at = 10;
   google.protobuf.Timestamp finished_at = 11;
+  // Output of the worker's job handler as JSON; set only when the job
+  // succeeded. Its shape depends on the payload type. ListJobs omits it
+  // (results can be large); GetJob carries it.
+  bytes result = 12;
+  // Payload type ("sleep", "hash", ...), resolved at submission.
+  string kind = 13;
+  // Dispatch priority 0 (lowest) .. 9 (highest); higher drains first.
+  uint32 priority = 14;
+  // Total execution attempts allowed across handler failures and worker
+  // crashes before the job is failed.
+  uint32 max_attempts = 15;
+  // Deadline for one execution attempt, in milliseconds.
+  uint32 timeout_ms = 16;
+  // Fraction of the current attempt completed, 0..1, as the handler reports.
+  float progress = 17;
 }
 
 message SubmitJobRequest {
   string name = 1;
   bytes payload = 2;
+  // Unset means the default (5). Present-but-zero is the lowest priority.
+  optional uint32 priority = 3;
+  // 0 means the default (3); otherwise 1..10.
+  uint32 max_attempts = 4;
+  // 0 means the default (120000); otherwise 100..300000.
+  uint32 timeout_ms = 5;
 }
 
 message SubmitJobResponse {
@@ -81,4 +116,51 @@ message ListJobsRequest {
 message ListJobsResponse {
   repeated Job jobs = 1;
   string next_page_token = 2;
+}
+
+message CancelJobRequest {
+  string id = 1;
+  // Who asked (the gateway passes the JWT subject); recorded on the timeline.
+  string requested_by = 2;
+}
+
+message CancelJobResponse {
+  Job job = 1;
+}
+
+message JobEvent {
+  int64 id = 1;
+  google.protobuf.Timestamp at = 2;
+  // Attempt number the event belongs to; 0 for events before the first run.
+  uint32 attempt = 3;
+  // Component instance that recorded it (scheduler-2, worker-1, ...).
+  string source = 4;
+  // submitted | queued | dispatched | started | log | retry | succeeded |
+  // failed | cancelled | reclaimed | fenced
+  string kind = 5;
+  string message = 6;
+}
+
+message ListJobEventsRequest {
+  string job_id = 1;
+}
+
+message ListJobEventsResponse {
+  repeated JobEvent events = 1;
+}
+
+message GetJobStatsRequest {}
+
+message GetJobStatsResponse {
+  uint64 pending = 1;
+  uint64 scheduled = 2;
+  uint64 running = 3;
+  uint64 succeeded = 4;
+  uint64 failed = 5;
+  uint64 cancelled = 6;
+  // Jobs that reached a terminal state in the last 60 seconds.
+  uint64 finished_last_minute = 7;
+  // Mean wall-clock execution time of jobs that succeeded in the last 5
+  // minutes, in milliseconds; 0 when there were none.
+  double mean_run_ms = 8;
 }

@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	WorkerService_ExecuteJob_FullMethodName      = "/ironwork.v1.WorkerService/ExecuteJob"
+	WorkerService_CancelExecution_FullMethodName = "/ironwork.v1.WorkerService/CancelExecution"
 	WorkerService_RegisterWorker_FullMethodName  = "/ironwork.v1.WorkerService/RegisterWorker"
 	WorkerService_Heartbeat_FullMethodName       = "/ironwork.v1.WorkerService/Heartbeat"
 	WorkerService_ReportJobResult_FullMethodName = "/ironwork.v1.WorkerService/ReportJobResult"
@@ -38,6 +39,10 @@ const (
 // served by the scheduler from Phase 2/4 on.
 type WorkerServiceClient interface {
 	ExecuteJob(ctx context.Context, in *ExecuteJobRequest, opts ...grpc.CallOption) (*ExecuteJobResponse, error)
+	// CancelExecution interrupts a running attempt (served by the worker). The
+	// job's cancelled status is already committed by the caller; this only
+	// frees the slot early. Unknown jobs are not an error.
+	CancelExecution(ctx context.Context, in *CancelExecutionRequest, opts ...grpc.CallOption) (*CancelExecutionResponse, error)
 	RegisterWorker(ctx context.Context, in *RegisterWorkerRequest, opts ...grpc.CallOption) (*RegisterWorkerResponse, error)
 	Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
 	ReportJobResult(ctx context.Context, in *ReportJobResultRequest, opts ...grpc.CallOption) (*ReportJobResultResponse, error)
@@ -55,6 +60,16 @@ func (c *workerServiceClient) ExecuteJob(ctx context.Context, in *ExecuteJobRequ
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ExecuteJobResponse)
 	err := c.cc.Invoke(ctx, WorkerService_ExecuteJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workerServiceClient) CancelExecution(ctx context.Context, in *CancelExecutionRequest, opts ...grpc.CallOption) (*CancelExecutionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelExecutionResponse)
+	err := c.cc.Invoke(ctx, WorkerService_CancelExecution_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -104,6 +119,10 @@ func (c *workerServiceClient) ReportJobResult(ctx context.Context, in *ReportJob
 // served by the scheduler from Phase 2/4 on.
 type WorkerServiceServer interface {
 	ExecuteJob(context.Context, *ExecuteJobRequest) (*ExecuteJobResponse, error)
+	// CancelExecution interrupts a running attempt (served by the worker). The
+	// job's cancelled status is already committed by the caller; this only
+	// frees the slot early. Unknown jobs are not an error.
+	CancelExecution(context.Context, *CancelExecutionRequest) (*CancelExecutionResponse, error)
 	RegisterWorker(context.Context, *RegisterWorkerRequest) (*RegisterWorkerResponse, error)
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
 	ReportJobResult(context.Context, *ReportJobResultRequest) (*ReportJobResultResponse, error)
@@ -119,6 +138,9 @@ type UnimplementedWorkerServiceServer struct{}
 
 func (UnimplementedWorkerServiceServer) ExecuteJob(context.Context, *ExecuteJobRequest) (*ExecuteJobResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExecuteJob not implemented")
+}
+func (UnimplementedWorkerServiceServer) CancelExecution(context.Context, *CancelExecutionRequest) (*CancelExecutionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelExecution not implemented")
 }
 func (UnimplementedWorkerServiceServer) RegisterWorker(context.Context, *RegisterWorkerRequest) (*RegisterWorkerResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RegisterWorker not implemented")
@@ -164,6 +186,24 @@ func _WorkerService_ExecuteJob_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(WorkerServiceServer).ExecuteJob(ctx, req.(*ExecuteJobRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _WorkerService_CancelExecution_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelExecutionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).CancelExecution(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_CancelExecution_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).CancelExecution(ctx, req.(*CancelExecutionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -232,6 +272,10 @@ var WorkerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExecuteJob",
 			Handler:    _WorkerService_ExecuteJob_Handler,
+		},
+		{
+			MethodName: "CancelExecution",
+			Handler:    _WorkerService_CancelExecution_Handler,
 		},
 		{
 			MethodName: "RegisterWorker",

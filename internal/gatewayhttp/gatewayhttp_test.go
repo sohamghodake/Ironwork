@@ -50,9 +50,27 @@ type fakeJobsClient struct {
 	listErr    error
 	outboxResp *ironworkv1.GetOutboxStatsResponse
 	outboxErr  error
+	cancelResp *ironworkv1.CancelJobResponse
+	cancelErr  error
+	eventsResp *ironworkv1.ListJobEventsResponse
+	statsResp  *ironworkv1.GetJobStatsResponse
 
 	lastSubmit *ironworkv1.SubmitJobRequest
 	lastList   *ironworkv1.ListJobsRequest
+	lastCancel *ironworkv1.CancelJobRequest
+}
+
+func (f *fakeJobsClient) CancelJob(_ context.Context, in *ironworkv1.CancelJobRequest, _ ...grpc.CallOption) (*ironworkv1.CancelJobResponse, error) {
+	f.lastCancel = in
+	return f.cancelResp, f.cancelErr
+}
+
+func (f *fakeJobsClient) ListJobEvents(context.Context, *ironworkv1.ListJobEventsRequest, ...grpc.CallOption) (*ironworkv1.ListJobEventsResponse, error) {
+	return f.eventsResp, nil
+}
+
+func (f *fakeJobsClient) GetJobStats(context.Context, *ironworkv1.GetJobStatsRequest, ...grpc.CallOption) (*ironworkv1.GetJobStatsResponse, error) {
+	return f.statsResp, nil
 }
 
 func (f *fakeJobsClient) SubmitJob(_ context.Context, in *ironworkv1.SubmitJobRequest, _ ...grpc.CallOption) (*ironworkv1.SubmitJobResponse, error) {
@@ -78,6 +96,7 @@ func protoJob(status ironworkv1.JobStatus) *ironworkv1.Job {
 		Id:               testJobID,
 		Name:             "sleep",
 		Payload:          []byte(`{"duration_ms":500}`),
+		Result:           []byte(`{"slept_ms":500}`),
 		Status:           status,
 		AssignedWorkerId: "worker-1",
 		Attempts:         1,
@@ -158,6 +177,7 @@ func TestGetJob(t *testing.T) {
 	rec, body := doJSON(t, h, http.MethodGet, "/jobs/"+testJobID, "")
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "succeeded", body["status"])
+	assert.Equal(t, map[string]any{"slept_ms": float64(500)}, body["result"], "handler output is surfaced as result")
 
 	jobs.getResp, jobs.getErr = nil, status.Error(codes.NotFound, "job not found")
 	rec, _ = doJSON(t, h, http.MethodGet, "/jobs/"+testJobID, "")
@@ -402,6 +422,9 @@ func send(h http.Handler, method, path, authz, body string) int {
 
 func TestJobAPIRequiresToken(t *testing.T) {
 	h := authedRouter(t)
+	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodPost, "/jobs/"+testJobID+"/cancel", "", ""))
+	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodGet, "/jobs/"+testJobID+"/events", "", ""))
+	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodPost, "/chaos/crash", "", `{"target":"worker-1"}`))
 	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodPost, "/jobs", "", `{"name":"x"}`))
 	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodGet, "/jobs", "", ""))
 	assert.Equal(t, http.StatusUnauthorized, send(h, http.MethodGet, "/jobs/"+testJobID, "", ""))
@@ -428,7 +451,7 @@ func TestClusterControlsRequireAdmin(t *testing.T) {
 
 func TestPublicEndpointsNeedNoToken(t *testing.T) {
 	h := authedRouter(t)
-	for _, p := range []string{"/healthz", "/health", "/metrics", "/", "/crdt", "/crdt/state"} {
+	for _, p := range []string{"/healthz", "/health", "/metrics", "/", "/panel", "/api/config", "/crdt", "/crdt/state"} {
 		assert.Equal(t, http.StatusOK, send(h, http.MethodGet, p, "", ""), p)
 	}
 }

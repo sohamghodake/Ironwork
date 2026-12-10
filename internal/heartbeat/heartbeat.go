@@ -34,6 +34,10 @@ type Config struct {
 	Capacity int
 	// Inflight is sampled at each tick.
 	Inflight func() int
+	// Paused, when non-nil and true, skips the tick's heartbeat — the
+	// worker is simulating a network partition (chaos), so schedulers see
+	// its heartbeats stop exactly as they would for a real one.
+	Paused func() bool
 	// Schedulers maps instance name -> gRPC address.
 	Schedulers map[string]string
 	TLS        *tls.Config
@@ -99,6 +103,9 @@ func (l *Loop) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if l.cfg.Paused != nil && l.cfg.Paused() {
+				continue
+			}
 			inflight := l.cfg.Inflight()
 			l.fanOut(ctx, func(cctx context.Context, t target) error {
 				_, err := t.client.Heartbeat(cctx, &ironworkv1.HeartbeatRequest{

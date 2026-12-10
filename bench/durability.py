@@ -10,6 +10,7 @@ import json, subprocess, sys, time
 
 from common import request
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 10
+WORKERS = ["worker-1", "worker-2", "worker-3"]
 
 
 def get(path, retries=8):
@@ -38,10 +39,10 @@ def dc(*args):
 def main():
     print(f"Outbox durability (buffer {N} jobs, SIGKILL leader mid-backlog):")
     # Fresh baseline: workers up.
-    dc("start", "worker-1", "worker-2"); time.sleep(3)
+    dc("start", *WORKERS); time.sleep(3)
 
     ldr = get("/raft")["leader"]
-    dc("stop", "worker-1", "worker-2"); time.sleep(2)
+    dc("stop", *WORKERS); time.sleep(2)
 
     ids = [submit(i) for i in range(N)]
     time.sleep(2)
@@ -50,7 +51,7 @@ def main():
 
     dc("kill", ldr)
     print(f"  killed leader {ldr}")
-    dc("start", "worker-1", "worker-2")
+    dc("start", *WORKERS)
 
     # Wait for the new leader's relay to drain and all jobs to finish.
     ok = 0

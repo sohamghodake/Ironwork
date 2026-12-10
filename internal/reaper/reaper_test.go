@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +21,7 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{reclaimable: map[string][]*store.Job{}}
 }
 
-func (f *fakeStore) ReclaimJobs(_ context.Context, w string) ([]*store.Job, error) {
+func (f *fakeStore) ReclaimJobs(_ context.Context, w, _, _ string) ([]*store.Job, error) {
 	if f.reclaimErr != nil {
 		return nil, f.reclaimErr
 	}
@@ -56,7 +57,7 @@ func TestSweepReclaimsDeadWorkerAndWakesRelay(t *testing.T) {
 	reg := &fakeRegistry{dead: []string{"worker-2"}}
 	waker := &fakeWaker{}
 
-	r := New(st, reg, leader(true), waker, zerolog.Nop())
+	r := New(st, reg, leader(true), waker, "scheduler-1", 8*time.Second, zerolog.Nop())
 	r.sweep(context.Background())
 
 	assert.Equal(t, []string{"worker-2"}, reg.forgotten)
@@ -65,7 +66,7 @@ func TestSweepReclaimsDeadWorkerAndWakesRelay(t *testing.T) {
 
 func TestSweepNoDeadWorkersDoesNotWake(t *testing.T) {
 	waker := &fakeWaker{}
-	r := New(newFakeStore(), &fakeRegistry{}, leader(true), waker, zerolog.Nop())
+	r := New(newFakeStore(), &fakeRegistry{}, leader(true), waker, "scheduler-1", 8*time.Second, zerolog.Nop())
 
 	r.sweep(context.Background())
 
@@ -75,7 +76,7 @@ func TestSweepNoDeadWorkersDoesNotWake(t *testing.T) {
 func TestSweepDeadWorkerWithNoJobsForgetsButDoesNotWake(t *testing.T) {
 	reg := &fakeRegistry{dead: []string{"worker-2"}}
 	waker := &fakeWaker{}
-	r := New(newFakeStore(), reg, leader(true), waker, zerolog.Nop())
+	r := New(newFakeStore(), reg, leader(true), waker, "scheduler-1", 8*time.Second, zerolog.Nop())
 
 	r.sweep(context.Background())
 
@@ -88,7 +89,7 @@ func TestSweepReclaimErrorKeepsWorker(t *testing.T) {
 	st.reclaimErr = errors.New("db down")
 	reg := &fakeRegistry{dead: []string{"worker-2"}}
 	waker := &fakeWaker{}
-	r := New(st, reg, leader(true), waker, zerolog.Nop())
+	r := New(st, reg, leader(true), waker, "scheduler-1", 8*time.Second, zerolog.Nop())
 
 	r.sweep(context.Background())
 

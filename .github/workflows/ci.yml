@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: build + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+      - run: go vet ./...
+      # The runner has Docker, so the testcontainers suites (Postgres store,
+      # migrations) run too, not just the -short set.
+      - run: go test -race -count=1 ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.12.2
+
+  compose:
+    name: compose files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: dev cluster
+        run: docker compose config --quiet
+      - name: public demo overlay
+        run: |
+          cp deploy/demo/.env.example /tmp/demo.env
+          sed -i "s/^IRONWORK_JWT_SECRET=.*/IRONWORK_JWT_SECRET=$(openssl rand -hex 32)/; s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=ci/" /tmp/demo.env
+          docker compose --env-file /tmp/demo.env -f docker-compose.yml -f docker-compose.demo.yml config --quiet
+      - name: Caddyfile
+        run: docker run --rm -e DEMO_SITE=demo.example.com -v "$PWD/deploy/demo/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.8.4-alpine caddy validate --config /etc/caddy/Caddyfile

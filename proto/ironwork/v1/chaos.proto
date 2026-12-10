@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package ironwork.v1;
+
+// ChaosService is fault injection for the live demo, served by schedulers
+// and workers. It is off unless the process runs with
+// IRONWORK_CHAOS_ENABLED=true; disabled servers answer PermissionDenied.
+// The gateway fronts it with guard rails (cooldown, quorum and capacity
+// checks) so a demo visitor cannot take the cluster down for good.
+service ChaosService {
+  // Crash terminates the process abruptly (no graceful drain), as a kernel
+  // OOM kill or power loss would. The container's restart policy brings it
+  // back, so this exercises crash recovery: Raft re-election for a
+  // scheduler, orphaned-attempt reclaim for a worker.
+  rpc Crash(CrashRequest) returns (CrashResponse);
+  // Partition cuts a worker off from the control plane for a while: it
+  // stops heartbeating and refuses new work, but attempts already running
+  // keep going — a zombie. Schedulers presume it dead, reclaim its jobs and
+  // re-place them; the zombie's late writes are then fenced out. Workers
+  // only.
+  rpc Partition(PartitionRequest) returns (PartitionResponse);
+}
+
+message CrashRequest {
+  // Free text logged by the victim before it dies.
+  string reason = 1;
+}
+
+message CrashResponse {
+  string instance = 1;
+}
+
+message PartitionRequest {
+  uint32 seconds = 1;
+  string reason = 2;
+}
+
+message PartitionResponse {
+  string instance = 1;
+  uint32 seconds = 2;
+}

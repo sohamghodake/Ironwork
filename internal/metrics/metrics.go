@@ -72,6 +72,15 @@ var (
 		Help: "Maximum concurrent jobs a worker accepts.",
 	}, []string{"instance"})
 
+	// WorkerJobDuration is the wall-clock execution time of jobs on a worker
+	// by payload type and outcome — the data-plane counterpart of the RED
+	// signals, and the first place to look when one job type starves others.
+	WorkerJobDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ironwork_worker_job_duration_seconds",
+		Help:    "Job execution time on a worker, by payload type and outcome.",
+		Buckets: prometheus.ExponentialBuckets(0.01, 2, 14), // 10ms .. ~82s
+	}, []string{"instance", "type", "outcome"})
+
 	// JobOutcomes counts terminal job outcomes as seen by a statemanager's
 	// CRDT (labelled by the reporting replica so the value stays a monotonic
 	// per-replica count).

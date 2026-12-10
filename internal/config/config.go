@@ -5,6 +5,7 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -61,6 +62,27 @@ type Config struct {
 	Workers map[string]string
 	// Capacity is the max number of jobs a worker executes concurrently.
 	Capacity int
+	// ChaosEnabled turns on the ChaosService (crash / partition) on
+	// schedulers and workers. Off by default; the demo deployment and the
+	// dev cluster enable it.
+	ChaosEnabled bool
+	// FetchAllowPrivate lets http_fetch jobs reach private and loopback
+	// addresses (worker). Off by default (SSRF guard); dev compose enables
+	// it so jobs can fetch sibling services.
+	FetchAllowPrivate bool
+	// JobRetention is how long finished jobs are kept before the leader's
+	// retention sweep deletes them (scheduler); 0 keeps them forever.
+	JobRetention time.Duration
+	// DemoMode makes the gateway self-serve for public visitors: it mints
+	// short-lived scoped tokens at POST /demo/token and rate-limits by
+	// client IP (gateway).
+	DemoMode bool
+	// TrustProxy makes the gateway take the client IP from X-Forwarded-For
+	// (set when it sits behind a reverse proxy such as Caddy).
+	TrustProxy bool
+	// Links maps tool name -> URL for the console's header links (gateway),
+	// "name=url" pairs like Targets.
+	Links    map[string]string
 	LogLevel string
 	TLS      TLSPaths
 }
@@ -99,6 +121,12 @@ func Load(component string) (*Config, error) {
 	v.SetDefault("targets", "")
 	v.SetDefault("workers", "")
 	v.SetDefault("capacity", 4)
+	v.SetDefault("chaos_enabled", false)
+	v.SetDefault("fetch_allow_private", false)
+	v.SetDefault("job_retention", "0s")
+	v.SetDefault("demo_mode", false)
+	v.SetDefault("trust_proxy", false)
+	v.SetDefault("links", "grafana=http://localhost:3000,jaeger=http://localhost:16686,prometheus=http://localhost:9090")
 	v.SetDefault("log_level", "info")
 	v.SetDefault("tls.cert_file", "certs/service.pem")
 	v.SetDefault("tls.key_file", "certs/service-key.pem")
@@ -124,29 +152,43 @@ func Load(component string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: invalid IRONWORK_STATEMANAGERS: %w", err)
 	}
+	links, err := parseTargets(v.GetString("links"))
+	if err != nil {
+		return nil, fmt.Errorf("config: invalid IRONWORK_LINKS: %w", err)
+	}
+	retention, err := time.ParseDuration(v.GetString("job_retention"))
+	if err != nil || retention < 0 {
+		return nil, fmt.Errorf("config: invalid IRONWORK_JOB_RETENTION %q", v.GetString("job_retention"))
+	}
 
 	return &Config{
-		Component:        component,
-		Instance:         v.GetString("instance"),
-		HTTPAddr:         v.GetString("http_addr"),
-		GRPCAddr:         v.GetString("grpc_addr"),
-		DBDSN:            v.GetString("db_dsn"),
-		ObserverAddr:     v.GetString("observer_addr"),
-		Schedulers:       schedulers,
-		RaftAddr:         v.GetString("raft_addr"),
-		RaftPeers:        raftPeers,
-		RaftDataDir:      v.GetString("raft_data_dir"),
-		Statemanagers:    statemanagers,
-		StatemanagerAddr: v.GetString("statemanager_addr"),
-		MetricsAddr:      v.GetString("metrics_addr"),
-		OTLPEndpoint:     v.GetString("otlp_endpoint"),
-		JWTSecret:        v.GetString("jwt_secret"),
-		JWTIssuer:        v.GetString("jwt_issuer"),
-		JWTAudience:      v.GetString("jwt_audience"),
-		Targets:          targets,
-		Workers:          workers,
-		Capacity:         v.GetInt("capacity"),
-		LogLevel:         v.GetString("log_level"),
+		Component:         component,
+		Instance:          v.GetString("instance"),
+		HTTPAddr:          v.GetString("http_addr"),
+		GRPCAddr:          v.GetString("grpc_addr"),
+		DBDSN:             v.GetString("db_dsn"),
+		ObserverAddr:      v.GetString("observer_addr"),
+		Schedulers:        schedulers,
+		RaftAddr:          v.GetString("raft_addr"),
+		RaftPeers:         raftPeers,
+		RaftDataDir:       v.GetString("raft_data_dir"),
+		Statemanagers:     statemanagers,
+		StatemanagerAddr:  v.GetString("statemanager_addr"),
+		MetricsAddr:       v.GetString("metrics_addr"),
+		OTLPEndpoint:      v.GetString("otlp_endpoint"),
+		JWTSecret:         v.GetString("jwt_secret"),
+		JWTIssuer:         v.GetString("jwt_issuer"),
+		JWTAudience:       v.GetString("jwt_audience"),
+		Targets:           targets,
+		Workers:           workers,
+		Capacity:          v.GetInt("capacity"),
+		ChaosEnabled:      v.GetBool("chaos_enabled"),
+		FetchAllowPrivate: v.GetBool("fetch_allow_private"),
+		JobRetention:      retention,
+		DemoMode:          v.GetBool("demo_mode"),
+		TrustProxy:        v.GetBool("trust_proxy"),
+		Links:             links,
+		LogLevel:          v.GetString("log_level"),
 		TLS: TLSPaths{
 			CertFile: v.GetString("tls.cert_file"),
 			KeyFile:  v.GetString("tls.key_file"),

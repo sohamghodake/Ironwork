@@ -47,6 +47,24 @@ func (f *fakeJobs) ListJobs(context.Context, *ironworkv1.ListJobsRequest, ...grp
 	return &ironworkv1.ListJobsResponse{}, nil
 }
 
+func (f *fakeJobs) CancelJob(context.Context, *ironworkv1.CancelJobRequest, ...grpc.CallOption) (*ironworkv1.CancelJobResponse, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &ironworkv1.CancelJobResponse{Job: &ironworkv1.Job{Id: "job-1"}}, nil
+}
+
+func (f *fakeJobs) ListJobEvents(context.Context, *ironworkv1.ListJobEventsRequest, ...grpc.CallOption) (*ironworkv1.ListJobEventsResponse, error) {
+	f.calls++
+	return &ironworkv1.ListJobEventsResponse{}, f.err
+}
+
+func (f *fakeJobs) GetJobStats(context.Context, *ironworkv1.GetJobStatsRequest, ...grpc.CallOption) (*ironworkv1.GetJobStatsResponse, error) {
+	f.calls++
+	return &ironworkv1.GetJobStatsResponse{}, f.err
+}
+
 func (f *fakeJobs) GetOutboxStats(context.Context, *ironworkv1.GetOutboxStatsRequest, ...grpc.CallOption) (*ironworkv1.GetOutboxStatsResponse, error) {
 	f.calls++
 	if f.err != nil {
@@ -95,6 +113,29 @@ func TestRouteFailsOverWhenCachedLeaderDies(t *testing.T) {
 	_, err = r.SubmitJob(context.Background(), &ironworkv1.SubmitJobRequest{Name: "b"})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), r.leader.Load(), "new leader should be cached")
+}
+
+func TestCancelRoutesToTheLeaderAndAbortedIsDefinitive(t *testing.T) {
+	follower := &fakeJobs{name: "scheduler-1", err: notLeader}
+	leader := &fakeJobs{name: "scheduler-2"}
+	r := testRouter(follower, leader)
+
+	resp, err := r.CancelJob(context.Background(), &ironworkv1.CancelJobRequest{Id: "job-1"})
+	require.NoError(t, err)
+	assert.Equal(t, "job-1", resp.Job.Id)
+	assert.Equal(t, 1, leader.calls)
+
+	// "Already finished" comes back as Aborted: an answer, not a reroute.
+	leader.err = status.Error(codes.Aborted, "job has already finished")
+	_, err = r.CancelJob(context.Background(), &ironworkv1.CancelJobRequest{Id: "job-1"})
+	assert.Equal(t, codes.Aborted, status.Code(err))
+	assert.Equal(t, 1, follower.calls, "the follower is not asked again")
+
+	_, err = r.ListJobEvents(context.Background(), &ironworkv1.ListJobEventsRequest{JobId: "job-1"})
+	assert.Equal(t, codes.Aborted, status.Code(err))
+	leader.err = nil
+	_, err = r.GetJobStats(context.Background(), &ironworkv1.GetJobStatsRequest{})
+	require.NoError(t, err)
 }
 
 func TestRouteNonRetryableReturnsImmediately(t *testing.T) {

@@ -14,6 +14,7 @@ var statusToProto = map[string]ironworkv1.JobStatus{
 	store.StatusRunning:   ironworkv1.JobStatus_JOB_STATUS_RUNNING,
 	store.StatusSucceeded: ironworkv1.JobStatus_JOB_STATUS_SUCCEEDED,
 	store.StatusFailed:    ironworkv1.JobStatus_JOB_STATUS_FAILED,
+	store.StatusCancelled: ironworkv1.JobStatus_JOB_STATUS_CANCELLED,
 }
 
 var statusFromProto = func() map[ironworkv1.JobStatus]string {
@@ -41,11 +42,17 @@ func JobToProto(j *store.Job) *ironworkv1.Job {
 	out := &ironworkv1.Job{
 		Id:               j.ID,
 		Name:             j.Name,
+		Kind:             j.Kind,
 		Payload:          j.Payload,
 		Status:           StatusToProto(j.Status),
 		AssignedWorkerId: j.AssignedWorker,
 		Attempts:         uint32(j.Attempts), //nolint:gosec // attempts is small and non-negative
 		Error:            j.Error,
+		Result:           j.Result,
+		Priority:         uint32(j.Priority),    //nolint:gosec // 0..9
+		MaxAttempts:      uint32(j.MaxAttempts), //nolint:gosec // 1..10
+		TimeoutMs:        uint32(j.TimeoutMS),   //nolint:gosec // bounded at submission
+		Progress:         j.Progress,
 		CreatedAt:        timestamppb.New(j.CreatedAt),
 		UpdatedAt:        timestamppb.New(j.UpdatedAt),
 	}
@@ -56,4 +63,16 @@ func JobToProto(j *store.Job) *ironworkv1.Job {
 		out.FinishedAt = timestamppb.New(*j.FinishedAt)
 	}
 	return out
+}
+
+// EventToProto converts a timeline entry to the wire JobEvent.
+func EventToProto(e store.Event) *ironworkv1.JobEvent {
+	return &ironworkv1.JobEvent{
+		Id:      e.ID,
+		At:      timestamppb.New(e.At),
+		Attempt: uint32(e.Attempt), //nolint:gosec // small and non-negative
+		Source:  e.Source,
+		Kind:    e.Kind,
+		Message: e.Message,
+	}
 }

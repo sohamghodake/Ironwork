@@ -7,6 +7,7 @@ package reaper
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -18,7 +19,7 @@ const tick = 2 * time.Second
 
 // Store is the slice of store.Store the reaper needs.
 type Store interface {
-	ReclaimJobs(ctx context.Context, workerInstance string) ([]*store.Job, error)
+	ReclaimJobs(ctx context.Context, workerInstance, source, reason string) ([]*store.Job, error)
 }
 
 // Registry reports and forgets dead workers.
@@ -39,16 +40,20 @@ type Waker interface {
 
 // Reaper is the leader-only crash-detection loop.
 type Reaper struct {
-	store Store
-	reg   Registry
-	lead  Leadership
-	waker Waker
-	log   zerolog.Logger
+	store    Store
+	reg      Registry
+	lead     Leadership
+	waker    Waker
+	instance string
+	deadTTL  time.Duration
+	log      zerolog.Logger
 }
 
-// New builds a reaper.
-func New(st Store, reg Registry, lead Leadership, waker Waker, log zerolog.Logger) *Reaper {
-	return &Reaper{store: st, reg: reg, lead: lead, waker: waker, log: log}
+// New builds a reaper. instance names this scheduler on job timelines;
+// deadTTL is the heartbeat silence after which a worker is presumed dead
+// (quoted on the timeline).
+func New(st Store, reg Registry, lead Leadership, waker Waker, instance string, deadTTL time.Duration, log zerolog.Logger) *Reaper {
+	return &Reaper{store: st, reg: reg, lead: lead, waker: waker, instance: instance, deadTTL: deadTTL, log: log}
 }
 
 // Run sweeps every tick while this scheduler leads, until ctx is done.
@@ -73,7 +78,9 @@ func (r *Reaper) Run(ctx context.Context) {
 func (r *Reaper) sweep(ctx context.Context) {
 	reenqueued := false
 	for _, w := range r.reg.Dead() {
-		jobs, err := r.store.ReclaimJobs(ctx, w)
+		reason := fmt.Sprintf("reclaimed by leader %s: %s missed heartbeats for over %s and is presumed dead",
+			r.instance, w, r.deadTTL)
+		jobs, err := r.store.ReclaimJobs(ctx, w, r.instance, reason)
 		if err != nil {
 			r.log.Error().Err(err).Str("worker", w).Msg("reclaim failed")
 			continue

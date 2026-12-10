@@ -3,3 +3,9 @@ certs
 bin
 Dockerfile
 docker-compose.yml
+docker-compose.*.yml
+deploy
+bench
+# stray local builds of the service binaries
+/scheduler
+/worker

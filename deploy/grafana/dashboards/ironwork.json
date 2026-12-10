@@ -90,6 +90,27 @@
       "targets": [
         { "refId": "A", "expr": "sum by (status) (max by (status, replica) (ironwork_job_outcomes))", "legendFormat": "{{status}}" }
       ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Job execution p50 / p99 (by type)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "ironwork-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, type) (rate(ironwork_worker_job_duration_seconds_bucket[5m])))", "legendFormat": "{{type}} p99" },
+        { "refId": "B", "expr": "histogram_quantile(0.50, sum by (le, type) (rate(ironwork_worker_job_duration_seconds_bucket[5m])))", "legendFormat": "{{type}} p50" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Job execution \u2014 completions/min (by type, outcome)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "ironwork-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "60 * sum by (type, outcome) (rate(ironwork_worker_job_duration_seconds_count[1m]))", "legendFormat": "{{type}} {{outcome}}" }
+      ]
     }
   ]
 }

@@ -21,6 +21,7 @@ scrape_configs:
       - targets:
           - "worker-1:2112"
           - "worker-2:2112"
+          - "worker-3:2112"
 
   - job_name: statemanagers
     static_configs:

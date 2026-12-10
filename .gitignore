@@ -1,6 +1,12 @@
 # Binaries
 /bin/
 *.exe
+# Stray `go build ./cmd/...` output at the repo root
+/scheduler
+/worker
+/gateway
+/observer
+/statemanager
 
 # TLS material — generated locally via `make certs`, never committed
 /certs/
@@ -8,6 +14,7 @@
 # Local env / editor
 .env
 .env.*
+!.env.example
 .vscode/
 .idea/
 

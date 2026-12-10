@@ -1,7 +1,9 @@
-// Package gatewayhttp serves the gateway's REST API. Phase 2: the gateway is
-// a pure edge — no database, no placement. The job API translates REST to the
-// scheduler's JobService over mTLS gRPC; cluster health is backed by the
-// observer's ClusterCheck. The REST contract is unchanged from Phase 1.
+// Package gatewayhttp serves the gateway's REST API and its web UIs. The
+// gateway is a pure edge — no database, no placement. The job API translates
+// REST to the scheduler's JobService over mTLS gRPC; cluster health is backed
+// by the observer's ClusterCheck. Phase 8 adds execution policy, results,
+// cancellation and timelines to the job API, the live console at /, fault
+// injection behind guard rails (/chaos/*), and a self-serve public demo mode.
 package gatewayhttp
 
 import (
@@ -32,10 +34,15 @@ import (
 //go:embed dashboard.html
 var dashboardHTML []byte
 
-// panelHTML is the unified instrument panel served at the gateway root.
+// panelHTML is the Phase 7 instrument panel, kept at /panel.
 //
 //go:embed panel.html
 var panelHTML []byte
+
+// consoleHTML is the live demo console served at the gateway root.
+//
+//go:embed console.html
+var consoleHTML []byte
 
 // clusterCheckTimeout bounds the observer round trip; the observer's own
 // per-target timeout is shorter, so a healthy observer always answers in time.
@@ -75,22 +82,41 @@ type Deps struct {
 	// nil disables authentication (unit tests only; the gateway binary
 	// refuses to start without a verifier).
 	Auth *auth.Verifier
+	// Chaos injects faults into schedulers and workers; nil disables the
+	// /chaos endpoints.
+	Chaos ChaosInjector
+	// UI configures what the console offers.
+	UI UIConfig
+	// Demo configures public self-serve mode; the zero value is off.
+	Demo DemoConfig
 	Log  zerolog.Logger
+
+	// gate serializes fault injection (cooldown); set by NewRouter.
+	gate *chaosGate
+	// limits are the per-client rate limiters (demo mode only).
+	limits *limiters
 }
 
-// jobJSON is the REST rendering of a job — same shape since Phase 1.
+// jobJSON is the REST rendering of a job: Phase 1's shape plus the
+// execution policy, live progress, and the result.
 type jobJSON struct {
 	ID             string          `json:"id"`
 	Name           string          `json:"name"`
+	Kind           string          `json:"type"`
 	Status         string          `json:"status"`
 	AssignedWorker string          `json:"assigned_worker,omitempty"`
 	Attempts       uint32          `json:"attempts"`
+	MaxAttempts    uint32          `json:"max_attempts"`
+	Priority       uint32          `json:"priority"`
+	TimeoutMS      uint32          `json:"timeout_ms"`
+	Progress       float32         `json:"progress"`
 	Error          string          `json:"error,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
 	StartedAt      *time.Time      `json:"started_at,omitempty"`
 	FinishedAt     *time.Time      `json:"finished_at,omitempty"`
 	Payload        json.RawMessage `json:"payload,omitempty"`
+	Result         json.RawMessage `json:"result,omitempty"`
 }
 
 func renderJob(j *ironworkv1.Job) jobJSON {
@@ -98,8 +124,13 @@ func renderJob(j *ironworkv1.Job) jobJSON {
 		ID:             j.Id,
 		Name:           j.Name,
 		Status:         protoconv.StatusFromProto(j.Status),
+		Kind:           j.Kind,
 		AssignedWorker: j.AssignedWorkerId,
 		Attempts:       j.Attempts,
+		MaxAttempts:    j.MaxAttempts,
+		Priority:       j.Priority,
+		TimeoutMS:      j.TimeoutMs,
+		Progress:       j.Progress,
 		Error:          j.Error,
 		CreatedAt:      j.CreatedAt.AsTime(),
 		UpdatedAt:      j.UpdatedAt.AsTime(),
@@ -115,17 +146,24 @@ func renderJob(j *ironworkv1.Job) jobJSON {
 	if json.Valid(j.Payload) {
 		out.Payload = j.Payload
 	}
+	if json.Valid(j.Result) {
+		out.Result = j.Result
+	}
 	return out
 }
 
 var validStatuses = map[string]bool{
 	store.StatusPending: true, store.StatusScheduled: true, store.StatusRunning: true,
-	store.StatusSucceeded: true, store.StatusFailed: true,
+	store.StatusSucceeded: true, store.StatusFailed: true, store.StatusCancelled: true,
 }
 
 // NewRouter builds the gateway's HTTP handler.
 func NewRouter(d Deps) http.Handler {
 	r := chi.NewRouter()
+	d.gate = &chaosGate{}
+	if d.Demo.Enabled {
+		d.limits = newLimiters()
+	}
 
 	// require guards a route with a JWT carrying the given scope.
 	require := func(scope string) func(http.Handler) http.Handler {
@@ -142,11 +180,12 @@ func NewRouter(d Deps) http.Handler {
 	// their own metrics port).
 	r.Handle("/metrics", metrics.Handler())
 
-	// The unified instrument panel — live cluster mission control.
-	r.Get("/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(panelHTML)
-	})
+	// The live console — submit jobs, run scenarios, inject faults, watch
+	// the cluster react — and the Phase 7 instrument panel.
+	r.Get("/", serveHTML(consoleHTML))
+	r.Get("/panel", serveHTML(panelHTML))
+	r.Get("/api/config", d.handleConfig)
+	r.With(d.limit(limitToken)).Post("/demo/token", d.handleDemoToken)
 
 	// Liveness of the gateway process itself (compose healthcheck).
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -154,27 +193,40 @@ func NewRouter(d Deps) http.Handler {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 
-	r.Get("/health", d.handleHealth)
-	r.Get("/raft", d.handleRaft)
-	r.Get("/workers", d.handleWorkers)
+	// Read-only cluster views are public (rate-limited in demo mode).
+	read := d.limit(limitRead)
+	r.With(read).Get("/health", d.handleHealth)
+	r.With(read).Get("/raft", d.handleRaft)
+	r.With(read).Get("/workers", d.handleWorkers)
+	r.With(read).Get("/stats", d.handleStats)
 
 	// CRDT convergence: dashboard, state feed, and partition controls.
 	r.Get("/crdt", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(dashboardHTML)
 	})
-	r.Get("/crdt/state", d.handleCRDTState)
+	r.With(read).Get("/crdt/state", d.handleCRDTState)
 	r.With(require(auth.ScopeClusterAdmin)).Post("/crdt/partition", d.handleSetGossip(false))
 	r.With(require(auth.ScopeClusterAdmin)).Post("/crdt/heal", d.handleSetGossip(true))
 
-	r.Get("/outbox", d.handleOutbox)
+	r.With(read).Get("/outbox", d.handleOutbox)
 
-	// The job API requires a bearer JWT: jobs:write to submit, jobs:read to
-	// inspect. Health, metrics, and the read-only cluster views stay public.
+	// Fault injection: crash a scheduler or worker, or partition a worker.
+	// Admin scope, a cluster-wide cooldown, and checks that the cluster can
+	// absorb the fault (quorum, a surviving worker).
+	r.With(require(auth.ScopeClusterAdmin), d.limit(limitChaos)).Post("/chaos/crash", d.handleChaos(chaosCrash))
+	r.With(require(auth.ScopeClusterAdmin), d.limit(limitChaos)).Post("/chaos/partition", d.handleChaos(chaosPartition))
+
+	// The job API requires a bearer JWT: jobs:write to submit or cancel,
+	// jobs:read to inspect. Health, metrics, and the read-only cluster views
+	// stay public.
 	r.Route("/jobs", func(r chi.Router) {
-		r.With(require(auth.ScopeJobsWrite)).Post("/", d.handleCreateJob)
-		r.With(require(auth.ScopeJobsRead)).Get("/", d.handleListJobs)
-		r.With(require(auth.ScopeJobsRead)).Get("/{id}", d.handleGetJob)
+		write, read := d.limit(limitWrite), d.limit(limitRead)
+		r.With(require(auth.ScopeJobsWrite), write).Post("/", d.handleCreateJob)
+		r.With(require(auth.ScopeJobsRead), read).Get("/", d.handleListJobs)
+		r.With(require(auth.ScopeJobsRead), read).Get("/{id}", d.handleGetJob)
+		r.With(require(auth.ScopeJobsRead), read).Get("/{id}/events", d.handleJobEvents)
+		r.With(require(auth.ScopeJobsWrite), write).Post("/{id}/cancel", d.handleCancelJob)
 	})
 
 	return r
@@ -188,6 +240,8 @@ func (d Deps) writeRPCError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, st.Message())
 	case codes.NotFound:
 		writeError(w, http.StatusNotFound, st.Message())
+	case codes.Aborted:
+		writeError(w, http.StatusConflict, st.Message())
 	default:
 		d.Log.Error().Err(err).Msg("scheduler call failed")
 		writeError(w, http.StatusBadGateway, "scheduler unavailable: "+st.Message())
@@ -196,8 +250,11 @@ func (d Deps) writeRPCError(w http.ResponseWriter, err error) {
 
 func (d Deps) handleCreateJob(w http.ResponseWriter, req *http.Request) {
 	var body struct {
-		Name    string          `json:"name"`
-		Payload json.RawMessage `json:"payload"`
+		Name        string          `json:"name"`
+		Payload     json.RawMessage `json:"payload"`
+		Priority    *uint32         `json:"priority"`
+		MaxAttempts uint32          `json:"max_attempts"`
+		TimeoutMS   uint32          `json:"timeout_ms"`
 	}
 	req.Body = http.MaxBytesReader(w, req.Body, maxBodyBytes)
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
@@ -209,8 +266,11 @@ func (d Deps) handleCreateJob(w http.ResponseWriter, req *http.Request) {
 	defer cancel()
 
 	resp, err := d.Jobs.SubmitJob(ctx, &ironworkv1.SubmitJobRequest{
-		Name:    body.Name,
-		Payload: body.Payload,
+		Name:        body.Name,
+		Payload:     body.Payload,
+		Priority:    body.Priority,
+		MaxAttempts: body.MaxAttempts,
+		TimeoutMs:   body.TimeoutMS,
 	})
 	if err != nil {
 		d.writeRPCError(w, err)
@@ -240,6 +300,80 @@ func (d Deps) handleGetJob(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, renderJob(resp.Job))
+}
+
+// handleCancelJob cancels an unfinished job: 200 with the cancelled job, 409
+// if it already finished.
+func (d Deps) handleCancelJob(w http.ResponseWriter, req *http.Request) {
+	id := chi.URLParam(req, "id")
+	if _, err := uuid.Parse(id); err != nil {
+		writeError(w, http.StatusBadRequest, "id must be a UUID")
+		return
+	}
+	who := ""
+	if c, ok := auth.FromContext(req.Context()); ok {
+		who = c.Subject
+	}
+
+	ctx, cancel := context.WithTimeout(req.Context(), submitTimeout)
+	defer cancel()
+	resp, err := d.Jobs.CancelJob(ctx, &ironworkv1.CancelJobRequest{Id: id, RequestedBy: who})
+	if err != nil {
+		d.writeRPCError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, renderJob(resp.Job))
+}
+
+// eventJSON is one timeline entry.
+type eventJSON struct {
+	At      time.Time `json:"at"`
+	Attempt uint32    `json:"attempt"`
+	Source  string    `json:"source"`
+	Kind    string    `json:"kind"`
+	Message string    `json:"message"`
+}
+
+// handleJobEvents returns the job's timeline, oldest first.
+func (d Deps) handleJobEvents(w http.ResponseWriter, req *http.Request) {
+	id := chi.URLParam(req, "id")
+	if _, err := uuid.Parse(id); err != nil {
+		writeError(w, http.StatusBadRequest, "id must be a UUID")
+		return
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), readTimeout)
+	defer cancel()
+	resp, err := d.Jobs.ListJobEvents(ctx, &ironworkv1.ListJobEventsRequest{JobId: id})
+	if err != nil {
+		d.writeRPCError(w, err)
+		return
+	}
+	out := make([]eventJSON, 0, len(resp.Events))
+	for _, e := range resp.Events {
+		out = append(out, eventJSON{At: e.At.AsTime(), Attempt: e.Attempt, Source: e.Source, Kind: e.Kind, Message: e.Message})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": out})
+}
+
+// handleStats reports job counts by status and recent throughput.
+func (d Deps) handleStats(w http.ResponseWriter, req *http.Request) {
+	ctx, cancel := context.WithTimeout(req.Context(), readTimeout)
+	defer cancel()
+	resp, err := d.Jobs.GetJobStats(ctx, &ironworkv1.GetJobStatsRequest{})
+	if err != nil {
+		d.writeRPCError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pending":              resp.Pending,
+		"scheduled":            resp.Scheduled,
+		"running":              resp.Running,
+		"succeeded":            resp.Succeeded,
+		"failed":               resp.Failed,
+		"cancelled":            resp.Cancelled,
+		"finished_last_minute": resp.FinishedLastMinute,
+		"mean_run_ms":          resp.MeanRunMs,
+	})
 }
 
 func (d Deps) handleListJobs(w http.ResponseWriter, req *http.Request) {
@@ -289,21 +423,7 @@ func (d Deps) handleRaft(w http.ResponseWriter, req *http.Request) {
 	defer cancel()
 
 	nodes := d.Raft.RaftStatus(ctx)
-
-	votes := map[string]int{}
-	for _, n := range nodes {
-		if n.Reachable && n.LeaderID != "" {
-			votes[n.LeaderID]++
-		}
-	}
-	leader := ""
-	for id, count := range votes {
-		if count > len(nodes)/2 {
-			leader = id
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{"leader": leader, "nodes": nodes})
+	writeJSON(w, http.StatusOK, map[string]any{"leader": majorityLeader(nodes), "nodes": nodes})
 }
 
 // handleWorkers reports each scheduler's heartbeat view of the worker pool —
@@ -429,6 +549,14 @@ func statusString(s ironworkv1.ServingStatus) string {
 		return "NOT_SERVING"
 	default:
 		return "UNKNOWN"
+	}
+}
+
+func serveHTML(page []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(page)
 	}
 }
 

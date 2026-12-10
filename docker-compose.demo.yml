@@ -1,0 +1,119 @@
+# Public demo overlay. `make demo` runs:
+#
+#   docker compose --env-file deploy/demo/.env \
+#     -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+#
+# Differences from the dev cluster:
+#   - Only Caddy publishes ports (80/443, automatic HTTPS). Postgres, the
+#     gateway, Prometheus, Grafana and Jaeger are reachable only on the
+#     compose network; Grafana and Jaeger are proxied under /grafana and
+#     /jaeger, read-only.
+#   - The gateway runs in demo mode: visitors get a 2h token from
+#     POST /demo/token, every route is rate-limited per client IP, and it
+#     refuses to start with a short or dev-only JWT secret.
+#   - Finished jobs are deleted after JOB_RETENTION, and each worker gets a
+#     CPU cap so CPU-heavy jobs never starve the Raft group.
+#   - Everything that grows is bounded, so the demo can run for months:
+#     container logs, Jaeger's in-memory traces, Prometheus retention.
+# See DEMO.md for the walkthrough.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-scheduler-demo: &scheduler-demo
+  logging: *logging
+  environment:
+    IRONWORK_JOB_RETENTION: ${JOB_RETENTION:-6h}
+
+x-worker-demo: &worker-demo
+  logging: *logging
+  cpus: ${WORKER_CPUS:-1.0}
+  mem_limit: 384m
+
+x-service-demo: &service-demo
+  logging: *logging
+
+services:
+  postgres-primary:
+    logging: *logging
+    ports: !reset []
+
+  migrate: *service-demo
+  statemanager-1: *service-demo
+  statemanager-2: *service-demo
+  observer: *service-demo
+
+  # The streaming replica is not needed for the demo.
+  postgres-replica:
+    profiles: ["replica"]
+
+  scheduler-1: *scheduler-demo
+  scheduler-2: *scheduler-demo
+  scheduler-3: *scheduler-demo
+
+  worker-1: *worker-demo
+  worker-2: *worker-demo
+  worker-3: *worker-demo
+
+  gateway:
+    logging: *logging
+    ports: !reset []
+    environment:
+      IRONWORK_DEMO_MODE: "true"
+      # Caddy is the only way in, so its X-Forwarded-For is trustworthy.
+      IRONWORK_TRUST_PROXY: "true"
+      IRONWORK_JWT_SECRET: ${IRONWORK_JWT_SECRET:?set IRONWORK_JWT_SECRET in deploy/demo/.env}
+      IRONWORK_LINKS: grafana=/grafana/,jaeger=/jaeger/search?service=gateway,source=${SOURCE_URL:-https://github.com/sohamghodake/Ironwork}
+
+  jaeger:
+    logging: *logging
+    ports: !reset []
+    environment:
+      QUERY_BASE_PATH: /jaeger
+      # The all-in-one image keeps traces in memory; cap how many.
+      MEMORY_MAX_TRACES: "20000"
+
+  prometheus:
+    logging: *logging
+    ports: !reset []
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=3d
+
+  grafana:
+    logging: *logging
+    ports: !reset []
+    environment:
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      # The login form is already off; basic auth would still let anyone
+      # with the admin password in through the API, so turn it off too.
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in deploy/demo/.env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: https://${DEMO_SITE}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+
+  caddy:
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DEMO_SITE: ${DEMO_SITE:?set DEMO_SITE in deploy/demo/.env}
+    volumes:
+      - ./deploy/demo/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+volumes:
+  caddy-data:
+  caddy-config:

@@ -15,6 +15,9 @@ x-service: &service
     - ./certs:/certs:ro
 
 x-db-dsn: &db-dsn postgres://ironwork:ironwork@postgres-primary:5432/ironwork?sslmode=disable
+x-schedulers: &schedulers scheduler-1=scheduler-1:9443,scheduler-2=scheduler-2:9443,scheduler-3=scheduler-3:9443
+x-workers: &workers worker-1=worker-1:9443,worker-2=worker-2:9443,worker-3=worker-3:9443
+x-raft-peers: &raft-peers scheduler-1=scheduler-1:9444,scheduler-2=scheduler-2:9444,scheduler-3=scheduler-3:9444
 
 services:
   postgres-primary:
@@ -78,10 +81,12 @@ services:
       <<: *tls-env
       IRONWORK_INSTANCE: scheduler-1
       IRONWORK_DB_DSN: *db-dsn
-      IRONWORK_WORKERS: worker-1=worker-1:9443,worker-2=worker-2:9443
+      IRONWORK_WORKERS: *workers
       IRONWORK_RAFT_ADDR: ":9444"
-      IRONWORK_RAFT_PEERS: scheduler-1=scheduler-1:9444,scheduler-2=scheduler-2:9444,scheduler-3=scheduler-3:9444
+      IRONWORK_RAFT_PEERS: *raft-peers
       IRONWORK_RAFT_DATA_DIR: /raft
+      # Fault injection (crash) from the console's /chaos controls.
+      IRONWORK_CHAOS_ENABLED: "true"
     volumes:
       - ./certs:/certs:ro
       - raft-data-1:/raft
@@ -96,10 +101,12 @@ services:
       <<: *tls-env
       IRONWORK_INSTANCE: scheduler-2
       IRONWORK_DB_DSN: *db-dsn
-      IRONWORK_WORKERS: worker-1=worker-1:9443,worker-2=worker-2:9443
+      IRONWORK_WORKERS: *workers
       IRONWORK_RAFT_ADDR: ":9444"
-      IRONWORK_RAFT_PEERS: scheduler-1=scheduler-1:9444,scheduler-2=scheduler-2:9444,scheduler-3=scheduler-3:9444
+      IRONWORK_RAFT_PEERS: *raft-peers
       IRONWORK_RAFT_DATA_DIR: /raft
+      # Fault injection (crash) from the console's /chaos controls.
+      IRONWORK_CHAOS_ENABLED: "true"
     volumes:
       - ./certs:/certs:ro
       - raft-data-2:/raft
@@ -116,10 +123,12 @@ services:
       <<: *tls-env
       IRONWORK_INSTANCE: scheduler-3
       IRONWORK_DB_DSN: *db-dsn
-      IRONWORK_WORKERS: worker-1=worker-1:9443,worker-2=worker-2:9443
+      IRONWORK_WORKERS: *workers
       IRONWORK_RAFT_ADDR: ":9444"
-      IRONWORK_RAFT_PEERS: scheduler-1=scheduler-1:9444,scheduler-2=scheduler-2:9444,scheduler-3=scheduler-3:9444
+      IRONWORK_RAFT_PEERS: *raft-peers
       IRONWORK_RAFT_DATA_DIR: /raft
+      # Fault injection (crash) from the console's /chaos controls.
+      IRONWORK_CHAOS_ENABLED: "true"
     volumes:
       - ./certs:/certs:ro
       - raft-data-3:/raft
@@ -129,6 +138,7 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Workers execute jobs, up to IRONWORK_CAPACITY attempts at once each.
   worker-1:
     <<: *service
     build:
@@ -141,7 +151,8 @@ services:
       IRONWORK_DB_DSN: *db-dsn
       IRONWORK_CAPACITY: "2"
       IRONWORK_STATEMANAGER_ADDR: statemanager-1:9443
-      IRONWORK_SCHEDULERS: scheduler-1=scheduler-1:9443,scheduler-2=scheduler-2:9443,scheduler-3=scheduler-3:9443
+      IRONWORK_SCHEDULERS: *schedulers
+      IRONWORK_CHAOS_ENABLED: "true"
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -155,7 +166,25 @@ services:
       IRONWORK_DB_DSN: *db-dsn
       IRONWORK_CAPACITY: "2"
       IRONWORK_STATEMANAGER_ADDR: statemanager-2:9443
-      IRONWORK_SCHEDULERS: scheduler-1=scheduler-1:9443,scheduler-2=scheduler-2:9443,scheduler-3=scheduler-3:9443
+      IRONWORK_SCHEDULERS: *schedulers
+      IRONWORK_CHAOS_ENABLED: "true"
+    depends_on:
+      worker-1:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+
+  worker-3:
+    <<: *service
+    image: ironwork-worker
+    environment:
+      <<: *tls-env
+      IRONWORK_INSTANCE: worker-3
+      IRONWORK_DB_DSN: *db-dsn
+      IRONWORK_CAPACITY: "2"
+      IRONWORK_STATEMANAGER_ADDR: statemanager-1:9443
+      IRONWORK_SCHEDULERS: *schedulers
+      IRONWORK_CHAOS_ENABLED: "true"
     depends_on:
       worker-1:
         condition: service_started
@@ -198,7 +227,7 @@ services:
       IRONWORK_INSTANCE: observer
       IRONWORK_DB_DSN: *db-dsn
       IRONWORK_TARGETS: >-
-        scheduler-1=scheduler-1:9443,scheduler-2=scheduler-2:9443,scheduler-3=scheduler-3:9443,worker-1=worker-1:9443,worker-2=worker-2:9443,statemanager-1=statemanager-1:9443,statemanager-2=statemanager-2:9443
+        scheduler-1=scheduler-1:9443,scheduler-2=scheduler-2:9443,scheduler-3=scheduler-3:9443,worker-1=worker-1:9443,worker-2=worker-2:9443,worker-3=worker-3:9443,statemanager-1=statemanager-1:9443,statemanager-2=statemanager-2:9443
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -213,8 +242,12 @@ services:
       <<: *tls-env
       IRONWORK_INSTANCE: gateway
       IRONWORK_OBSERVER_ADDR: observer:9443
-      IRONWORK_SCHEDULERS: scheduler-1=scheduler-1:9443,scheduler-2=scheduler-2:9443,scheduler-3=scheduler-3:9443
+      IRONWORK_SCHEDULERS: *schedulers
       IRONWORK_STATEMANAGERS: statemanager-1=statemanager-1:9443,statemanager-2=statemanager-2:9443
+      # The gateway reaches ChaosService on schedulers and workers directly;
+      # every guard rail (quorum, last live worker, cooldown) lives here.
+      IRONWORK_WORKERS: *workers
+      IRONWORK_CHAOS_ENABLED: "true"
       # HS256 key for bearer JWTs on the REST API. The fallback is a DEV-ONLY
       # value shared with `make token`; set IRONWORK_JWT_SECRET for anything real.
       IRONWORK_JWT_SECRET: ${IRONWORK_JWT_SECRET:-ironwork-dev-only-secret-change-me-in-prod}
